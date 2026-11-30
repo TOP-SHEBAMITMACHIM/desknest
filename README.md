@@ -12,7 +12,9 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/tag/ci-latest"><b>⬇️ הורדה: FloatingFoldersAppSetup.exe</b></a>
+  <a href="../../releases/latest/download/FloatingFoldersAppSetup.exe"><b>⬇️ הורדה: FloatingFoldersAppSetup.exe</b></a>
+  &nbsp;·&nbsp; <a href="../../releases/latest">כל הקבצים של הגרסה האחרונה</a>
+  &nbsp;·&nbsp; <a href="CHANGELOG.md">מה חדש</a>
 </p>
 
 ---
@@ -27,12 +29,21 @@
 - **סמל במגש המערכת** (ליד השעון) עם כל התיקיות והפעולות שלהן.
 - **עברית מלאה**, כולל פריסה מימין לשמאל. אנגלית זמינה בהגדרות.
 - **בלי Windhawk ובלי הרשאות מנהל**: תוכנה קטנה אחת שעולה עם Windows.
+- **מתעדכנת לבד** מהגרסאות כאן בגיטהאב.
 
 ## התקנה
 
-1. מורידים את **`FloatingFoldersAppSetup.exe`** מ[דף ההורדות](../../releases/tag/ci-latest).
+1. מורידים את **[`FloatingFoldersAppSetup.exe`](../../releases/latest/download/FloatingFoldersAppSetup.exe)**.
 2. מפעילים אותו. זה הכול: אין שאלות ואין חלון הרשאות מנהל.
 3. התוכנה מתחילה לרוץ מיד, ומעכשיו עולה אוטומטית בכל הפעלה של Windows.
+
+### עדכונים אוטומטיים
+דקה אחרי שהתוכנה עולה, ואחר כך כל 6 שעות, היא בודקת כאן בגיטהאב אם יצאה [גרסה חדשה](../../releases/latest). אם כן:
+1. היא מורידה את המתקין, רק מ-`github.com` ורק ב-HTTPS.
+2. היא מוודאת שטביעת ה-SHA-256 שלו זהה למה שגיטהאב מפרסם לקובץ.
+3. היא מתקינה אותו בשקט ועולה מחדש. במגש מופיעה הודעה "עודכן לגרסה X".
+
+אפשר גם לבדוק ידנית: הסמל במגש ← **בדוק עדכונים**. כדי לכבות את העדכונים האוטומטיים: `"autoUpdate": false` בהגדרות.
 
 **הסרה:** הגדרות Windows ← אפליקציות ← Floating Folders. ההסרה לא מוחקת את הקבצים שלך (ראו [איפה הקבצים נשמרים](#איפה-הקבצים-נשמרים)).
 
@@ -82,6 +93,7 @@
 - **תיקייה מרחפת חדשה**
 - **הצג תיקיות** (הסתרה והצגה של כל התיקיות)
 - **הגדרות…**
+- **בדוק עדכונים**
 - **יציאה**
 
 > אם הסמל לא נראה, הוא אולי בתוך החץ ^ ליד השעון. אפשר לגרור אותו משם לשורת המשימות.
@@ -110,6 +122,7 @@
 | `behavior.openFolderWith` | `doubleClick` | `doubleClick` / `singleClick` |
 | `behavior.launchItemWith` | `doubleClick` | `doubleClick` / `singleClick` |
 | `behavior.closeAfterLaunch` | `true` | סגירת החלונית אחרי הפעלת פריט |
+| `autoUpdate` | `true` | עדכון אוטומטי מגיטהאב |
 
 ## איפה הקבצים נשמרים
 

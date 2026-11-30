@@ -6,7 +6,7 @@
 // @author          floating-folders
 // @include         explorer.exe
 // @architecture    x86-64
-// @compilerOptions -lole32 -loleaut32 -luuid -lgdiplus -lshell32 -lshlwapi -lshcore -lgdi32 -luser32 -lmsimg32 -ladvapi32
+// @compilerOptions -lole32 -loleaut32 -luuid -lgdiplus -lshell32 -lshlwapi -lshcore -lgdi32 -luser32 -lmsimg32 -ladvapi32 -lwinhttp -lbcrypt
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
@@ -137,6 +137,10 @@ default install). It survives Explorer and Windows restarts.
 #include <ole2.h>
 #include <gdiplus.h>
 #include <commctrl.h>
+#ifdef FF_STANDALONE
+#include <winhttp.h>
+#include <bcrypt.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -221,7 +225,7 @@ enum StrId {
     S_Duplicate, S_Delete, S_NewFolder, S_RunAdmin, S_OpenLocation, S_Remove,
     S_Properties, S_SortByName, S_Close, S_EmptyHint, S_DeleteConfirm,
     S_Missing, S_DefaultName, S_NewFolderName, S_CopySuffix, S_Images,
-    S_ExitTestHost, S_MoveToDesktop, S_DeleteItem, S_FolderTypeName, S_Settings, S_ShowFolders, S_Count
+    S_ExitTestHost, S_MoveToDesktop, S_DeleteItem, S_FolderTypeName, S_Settings, S_ShowFolders, S_CheckUpdates, S_UpdatingTo, S_UpToDate, S_Updated, S_UpdateFailed, S_Count
 };
 
 static const wchar_t* const kStringsEn[S_Count] = {
@@ -234,7 +238,9 @@ static const wchar_t* const kStringsEn[S_Count] = {
     L"Delete the folder \"%ls\"?\n\nThe files inside it are moved back to the desktop.",
     L"\"%ls\" can't be found.\n\nRemove it from the folder?",
     L"Folder", L"New folder", L" - Copy", L"Images and icons", L"Exit Floating Folders",
-    L"Move to desktop", L"Delete", L"Floating folder", L"Settings\u2026", L"Show folders",
+    L"Move to desktop", L"Delete", L"Floating folder", L"Settings…", L"Show folders",
+    L"Check for updates", L"Updating to version %ls…", L"You have the latest version (%ls).", L"Updated to version %ls",
+    L"Couldn't check for updates.",
 };
 
 static const wchar_t* const kStringsHe[S_Count] = {
@@ -273,6 +279,11 @@ static const wchar_t* const kStringsHe[S_Count] = {
     L"תיקייה מרחפת",
     L"הגדרות\u2026",
     L"הצג תיקיות",
+    L"בדוק עדכונים",
+    L"מעדכן לגרסה %ls\u2026",
+    L"יש לך את הגרסה העדכנית (%ls).",
+    L"עודכן לגרסה %ls",
+    L"לא ניתן היה לבדוק עדכונים.",
 };
 
 // ---------------------------------------------------------------------------
@@ -302,6 +313,7 @@ struct Settings {
     bool closeAfterLaunch = true;
     std::vector<std::wstring> newFolders;
     bool resetAll = false;
+    bool autoUpdate = true;
 };
 
 static Settings g_settings;
@@ -407,6 +419,7 @@ static void LoadSettings() {
         s.newFolders.push_back(name);
     }
     s.resetAll = SettingInt(L"resetAll", 0) != 0;
+    s.autoUpdate = SettingInt(L"autoUpdate", 1) != 0;
     g_settings = s;
 }
 
@@ -783,6 +796,7 @@ enum : UINT {
     WM_APP_NEWFOLDER_AT,
     WM_APP_SHELLNOTIFY,
     WM_APP_TRAY,
+    WM_APP_UPDATE_RESULT,
 };
 
 enum : UINT_PTR {
@@ -792,6 +806,7 @@ enum : UINT_PTR {
     TIMER_QUIT_RETRY,
     TIMER_TILE_FADE,
     TIMER_PANEL_ANIM,
+    TIMER_UPDATE,
 };
 
 struct ModalScope {
@@ -1333,7 +1348,8 @@ static const char kDefaultSettings[] = R"({
   "appearance.showLabels": true,
   "behavior.openFolderWith": "doubleClick",
   "behavior.launchItemWith": "doubleClick",
-  "behavior.closeAfterLaunch": true
+  "behavior.closeAfterLaunch": true,
+  "autoUpdate": true
 }
 )";
 
@@ -3602,7 +3618,7 @@ static void PanelBeginRename() {
 
 enum MenuId {
     CMD_OPEN = 1, CMD_RENAME, CMD_CHANGE_ICON, CMD_CHOOSE_IMAGE, CMD_RESET_ICON, CMD_SIZE_S, CMD_SIZE_M, CMD_SIZE_L, CMD_SIZE_XL, CMD_LOCK, CMD_ADD_FILES,
-    CMD_ADD_FOLDER, CMD_DUPLICATE, CMD_DELETE, CMD_NEW_FOLDER, CMD_RUNAS, CMD_LOCATION, CMD_REMOVE, CMD_PROPERTIES, CMD_SORT, CMD_CLOSE, CMD_EXIT_TEST, CMD_DELETE_ITEM, CMD_SETTINGS, CMD_TOGGLE_SHOW,
+    CMD_ADD_FOLDER, CMD_DUPLICATE, CMD_DELETE, CMD_NEW_FOLDER, CMD_RUNAS, CMD_LOCATION, CMD_REMOVE, CMD_PROPERTIES, CMD_SORT, CMD_CLOSE, CMD_EXIT_TEST, CMD_DELETE_ITEM, CMD_SETTINGS, CMD_TOGGLE_SHOW, CMD_CHECK_UPDATES,
 };
 
 static UINT MenuFlags() {
@@ -4071,6 +4087,231 @@ static void RunFolderCommand(int folderId, int cmd) {
 
 #ifdef FF_STANDALONE
 // ---------------------------------------------------------------------------
+// Automatic updates from GitHub releases
+// Checks a minute after start and every 6 hours. A newer release's
+// FloatingFoldersAppSetup.exe is downloaded over HTTPS from github.com, its
+// SHA-256 checked against the digest GitHub publishes for the asset, and run
+// silently; the installer replaces and restarts the app.
+// ---------------------------------------------------------------------------
+
+#ifndef FF_APP_VERSION
+#define FF_APP_VERSION L"0.0.0"
+#endif
+static const wchar_t kReleasesApi[] = L"https://api.github.com/repos/TOP-SHEBAMITMACHIM/windhawk-floating-folders/releases/latest";
+static const wchar_t kSetupAsset[] = L"FloatingFoldersAppSetup.exe";
+
+struct UpdateResult {
+    bool manual = false;
+    bool ok = false;         // the check itself worked
+    bool newer = false;      // a newer version exists
+    std::wstring version;    // latest version
+    std::wstring installer;  // downloaded + verified installer (empty if none)
+};
+static std::atomic<bool> g_updateRunning{false};
+
+static bool HttpGet(const std::wstring& url, std::string* body, HANDLE file) {
+    URL_COMPONENTS uc = {sizeof(uc)};
+    wchar_t host[256] = {}, path[2048] = {};
+    uc.lpszHostName = host;
+    uc.dwHostNameLength = _countof(host);
+    uc.lpszUrlPath = path;
+    uc.dwUrlPathLength = _countof(path);
+    wchar_t extra[2048] = {};
+    uc.lpszExtraInfo = extra;
+    uc.dwExtraInfoLength = _countof(extra);
+    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc) || uc.nScheme != INTERNET_SCHEME_HTTPS) return false;
+    std::wstring object = std::wstring(path) + extra;
+    HINTERNET session = WinHttpOpen(L"FloatingFolders-Updater/" FF_APP_VERSION, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session) return false;
+    WinHttpSetTimeouts(session, 10000, 10000, 15000, 60000);
+    bool ok = false;
+    HINTERNET conn = WinHttpConnect(session, host, uc.nPort, 0);
+    HINTERNET req = conn ? WinHttpOpenRequest(conn, L"GET", object.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
+    if (req && WinHttpSendRequest(req, L"Accept: application/vnd.github+json\r\n", (DWORD)-1, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        WinHttpReceiveResponse(req, nullptr)) {
+        DWORD status = 0, len = sizeof(status);
+        WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &len, WINHTTP_NO_HEADER_INDEX);
+        if (status == 200) {
+            ok = true;
+            char buf[16384];
+            DWORD read = 0;
+            size_t total = 0;
+            while (WinHttpReadData(req, buf, sizeof(buf), &read) && read) {
+                total += read;
+                if (total > 64u * 1024 * 1024) {
+                    ok = false;
+                    break;
+                }
+                if (body) body->append(buf, read);
+                DWORD written = 0;
+                if (file && (!WriteFile(file, buf, read, &written, nullptr) || written != read)) {
+                    ok = false;
+                    break;
+                }
+            }
+        } else {
+            FFLOG(L"Update: HTTP %u for %ls", status, url.c_str());
+        }
+    }
+    if (req) WinHttpCloseHandle(req);
+    if (conn) WinHttpCloseHandle(conn);
+    WinHttpCloseHandle(session);
+    return ok;
+}
+
+static std::vector<int> ParseVersion(std::wstring v) {
+    if (!v.empty() && (v[0] == L'v' || v[0] == L'V')) v.erase(0, 1);
+    std::vector<int> parts;
+    int cur = 0;
+    bool any = false;
+    for (wchar_t c : v) {
+        if (c >= L'0' && c <= L'9') {
+            cur = cur * 10 + (c - L'0');
+            any = true;
+        } else if (c == L'.') {
+            parts.push_back(cur);
+            cur = 0;
+        } else {
+            break;
+        }
+    }
+    if (any) parts.push_back(cur);
+    while (parts.size() < 3) parts.push_back(0);
+    return parts;
+}
+
+static bool IsNewerVersion(const std::wstring& latest, const std::wstring& current) {
+    return ParseVersion(latest) > ParseVersion(current);
+}
+
+static std::wstring Sha256File(const std::wstring& path) {
+    std::wstring hex;
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return hex;
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0 && BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0) == 0) {
+        BYTE buf[65536];
+        DWORD read = 0;
+        while (ReadFile(f, buf, sizeof(buf), &read, nullptr) && read) BCryptHashData(hash, buf, read, 0);
+        BYTE digest[32];
+        if (BCryptFinishHash(hash, digest, sizeof(digest), 0) == 0) {
+            wchar_t two[3];
+            for (BYTE b : digest) {
+                swprintf(two, 3, L"%02x", b);
+                hex += two;
+            }
+        }
+    }
+    if (hash) BCryptDestroyHash(hash);
+    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+    CloseHandle(f);
+    return hex;
+}
+
+static DWORD WINAPI UpdateThreadProc(LPVOID param) {
+    auto* result = new UpdateResult();
+    result->manual = param != nullptr;
+    std::string body;
+    if (HttpGet(kReleasesApi, &body, nullptr)) {
+        JVal root;
+        if (JParser(FromUtf8(body)).Parse(&root) && root.t == JVal::Obj) {
+            result->ok = true;
+            result->version = root.StrOr(L"tag_name", L"");
+            if (!result->version.empty() && result->version[0] == L'v') result->version.erase(0, 1);
+            result->newer = IsNewerVersion(result->version, FF_APP_VERSION);
+            const JVal* assets = root.Get(L"assets");
+            if (result->newer && assets && assets->t == JVal::Arr) {
+                for (const JVal& a : assets->a) {
+                    if (a.StrOr(L"name", L"") != kSetupAsset) continue;
+                    std::wstring url = a.StrOr(L"browser_download_url", L"");
+                    std::wstring digest = a.StrOr(L"digest", L"");  // "sha256:<hex>"
+                    if (url.rfind(L"https://github.com/", 0) != 0) break;
+                    wchar_t tmp[MAX_PATH];
+                    GetTempPathW(MAX_PATH, tmp);
+                    std::wstring dir = std::wstring(tmp) + L"FloatingFoldersUpdate";
+                    CreateDirectoryW(dir.c_str(), nullptr);
+                    std::wstring file = dir + L"\\FloatingFoldersAppSetup-" + result->version + L".exe";
+                    HANDLE h = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                    if (h == INVALID_HANDLE_VALUE) break;
+                    bool got = HttpGet(url, nullptr, h);
+                    CloseHandle(h);
+                    bool verified = got;
+                    if (got && digest.rfind(L"sha256:", 0) == 0) verified = _wcsicmp(Sha256File(file).c_str(), digest.c_str() + 7) == 0;
+                    if (verified) {
+                        result->installer = file;
+                    } else {
+                        FFLOG(L"Update: download failed or digest mismatch");
+                        DeleteFileW(file.c_str());
+                        result->ok = false;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    g_updateRunning = false;
+    if (!PostMessageW(g_controller, WM_APP_UPDATE_RESULT, 0, (LPARAM)result)) delete result;
+    return 0;
+}
+
+static void StartUpdateCheck(bool manual) {
+    bool expected = false;
+    if (!g_updateRunning.compare_exchange_strong(expected, true)) return;
+    HANDLE t = CreateThread(nullptr, 0, UpdateThreadProc, manual ? (LPVOID)1 : nullptr, 0, nullptr);
+    if (t) CloseHandle(t);
+    else g_updateRunning = false;
+}
+
+static void TrayBalloon(const std::wstring& text);
+
+static void OnUpdateResult(UpdateResult* r) {
+    std::unique_ptr<UpdateResult> result(r);
+    wchar_t msg[256];
+    if (!result->ok) {
+        if (result->manual) TrayBalloon(Str(S_UpdateFailed));
+        return;
+    }
+    if (!result->newer) {
+        if (result->manual) {
+            swprintf(msg, _countof(msg), Str(S_UpToDate), FF_APP_VERSION);
+            TrayBalloon(msg);
+        }
+        return;
+    }
+    if (result->installer.empty() || (!g_settings.autoUpdate && !result->manual)) return;
+    swprintf(msg, _countof(msg), Str(S_UpdatingTo), result->version.c_str());
+    TrayBalloon(msg);
+    KillTimer(g_controller, TIMER_SAVE);
+    SaveData();  // the installer stops this process
+    HKEY key;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\FloatingFolders", 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) == ERROR_SUCCESS) {
+        RegSetValueExW(key, L"UpdatedFrom", 0, REG_SZ, (const BYTE*)FF_APP_VERSION, (DWORD)sizeof(FF_APP_VERSION));
+        RegCloseKey(key);
+    }
+    ShellExecuteW(nullptr, L"open", result->installer.c_str(), L"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART", nullptr, SW_HIDE);
+}
+
+// After an update, say so once.
+static void AnnounceUpdateIfAny() {
+    HKEY key;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\FloatingFolders", 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &key) != ERROR_SUCCESS) return;
+    wchar_t from[64] = {};
+    DWORD size = sizeof(from);
+    if (RegQueryValueExW(key, L"UpdatedFrom", nullptr, nullptr, (BYTE*)from, &size) == ERROR_SUCCESS) {
+        RegDeleteValueW(key, L"UpdatedFrom");
+        if (IsNewerVersion(FF_APP_VERSION, from)) {
+            wchar_t msg[128];
+            swprintf(msg, _countof(msg), Str(S_Updated), FF_APP_VERSION);
+            TrayBalloon(msg);
+        }
+    }
+    RegCloseKey(key);
+}
+#endif
+
+#ifdef FF_STANDALONE
+// ---------------------------------------------------------------------------
 // Notification-area (tray) icon: every folder's menu, plus new folder,
 // show/hide, settings and exit.
 // ---------------------------------------------------------------------------
@@ -4093,6 +4334,16 @@ static void TrayAdd() {
     g_nid.hIcon = g_trayIcon ? g_trayIcon : LoadIconW(nullptr, IDI_APPLICATION);
     wcscpy_s(g_nid.szTip, _countof(g_nid.szTip), g_settings.hebrew ? L"תיקיות מרחפות" : L"Floating Folders");
     if (!Shell_NotifyIconW(NIM_ADD, &g_nid)) FFLOG(L"Tray icon couldn't be added (%u)", GetLastError());
+}
+
+static void TrayBalloon(const std::wstring& text) {
+    if (!g_nid.hWnd) return;
+    NOTIFYICONDATAW n = g_nid;
+    n.uFlags = NIF_INFO;
+    n.dwInfoFlags = NIIF_INFO;
+    wcscpy_s(n.szInfoTitle, _countof(n.szInfoTitle), g_settings.hebrew ? L"תיקיות מרחפות" : L"Floating Folders");
+    wcsncpy_s(n.szInfo, _countof(n.szInfo), text.c_str(), _TRUNCATE);
+    Shell_NotifyIconW(NIM_MODIFY, &n);
 }
 
 static void TrayRemove() {
@@ -4121,6 +4372,7 @@ static void ShowTrayMenu() {
     AppendMenuW(m, MF_STRING | (g_userHidden ? 0 : MF_CHECKED), CMD_TOGGLE_SHOW, Str(S_ShowFolders));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, CMD_SETTINGS, Str(S_Settings));
+    AppendMenuW(m, MF_STRING, CMD_CHECK_UPDATES, Str(S_CheckUpdates));
     AppendMenuW(m, MF_STRING, CMD_EXIT_TEST, Str(S_ExitTestHost));
     int cmd = RunMenu(m, pt, g_controller);
     DestroyMenu(m);
@@ -4151,6 +4403,9 @@ static void ShowTrayMenu() {
         case CMD_TOGGLE_SHOW:
             g_userHidden = !g_userHidden;
             UpdateVisibility(true);
+            break;
+        case CMD_CHECK_UPDATES:
+            StartUpdateCheck(true);
             break;
         case CMD_SETTINGS:
             OpenSettingsFile();
@@ -4302,6 +4557,12 @@ static LRESULT CALLBACK ControllerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 case TIMER_PANEL_ANIM:
                     PanelAnimStep();
                     return 0;
+#ifdef FF_STANDALONE
+                case TIMER_UPDATE:
+                    SetTimer(hwnd, TIMER_UPDATE, 6 * 60 * 60 * 1000, nullptr);  // next check in 6 hours
+                    if (g_settings.autoUpdate) StartUpdateCheck(false);
+                    return 0;
+#endif
             }
             break;
         case WM_DISPLAYCHANGE:
@@ -4337,6 +4598,10 @@ static LRESULT CALLBACK ControllerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             if (!g_quitting) OnShellNotify(wp, lp);
             return 0;
 #ifdef FF_STANDALONE
+        case WM_APP_UPDATE_RESULT:
+            if (!g_quitting) OnUpdateResult((UpdateResult*)lp);
+            else delete (UpdateResult*)lp;
+            return 0;
         case WM_APP_TRAY:
             switch (LOWORD(lp)) {
                 case WM_LBUTTONUP:
@@ -4511,6 +4776,8 @@ static DWORD WINAPI UiThreadProc(LPVOID) {
     g_taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
     ChangeWindowMessageFilterEx(g_controller, g_taskbarCreatedMsg, MSGFLT_ALLOW, nullptr);
     TrayAdd();
+    AnnounceUpdateIfAny();
+    SetTimer(g_controller, TIMER_UPDATE, 60 * 1000, nullptr);  // first check a minute after start
 #endif
     if (firstRun && g_folders.empty()) {
         auto fp = NewFolderData(Str(S_DefaultName));
