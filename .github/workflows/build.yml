@@ -82,7 +82,8 @@ jobs:
       - name: Test the standalone app installer (silent, per-user)
         shell: pwsh
         run: |
-          $p = Start-Process out\FloatingFoldersAppSetup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=$PWD\app-install.log" -PassThru -Wait
+          $p = Start-Process out\FloatingFoldersAppSetup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=$PWD\app-install.log" -PassThru
+          $p.WaitForExit()  # not -Wait: that also waits for the app the installer starts
           "setup exit code: $($p.ExitCode)"
           Start-Sleep 5
           $exe = "$env:LOCALAPPDATA\Programs\Floating Folders\FloatingFolders.exe"
@@ -95,8 +96,8 @@ jobs:
           "New-menu type: $(Test-Path 'HKCU:\Software\Classes\.ffolder\ShellNew')"
           if ($p.ExitCode -ne 0 -or -not (Test-Path $exe) -or -not $proc) { Get-Content app-install.log | Select-Object -Last 30; throw "app install failed" }
           $u = Get-ChildItem "$env:LOCALAPPDATA\Programs\Floating Folders" -Filter 'unins*.exe' | Select-Object -First 1
-          Start-Process $u.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait
-          Start-Sleep 3
+          (Start-Process $u.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -PassThru).WaitForExit()
+          Start-Sleep 5
           "after uninstall: exe=$(Test-Path $exe) running=$([bool](Get-Process FloatingFolders -ErrorAction SilentlyContinue)) autostart=$([bool](Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').FloatingFolders) newmenu=$(Test-Path 'HKCU:\Software\Classes\.ffolder')"
           if (Get-Process FloatingFolders -ErrorAction SilentlyContinue) { throw "app still running after uninstall" }
 
