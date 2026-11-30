@@ -5302,7 +5302,7 @@ static void OpenSettingsUi() {
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     DWORD ex = WS_EX_APPWINDOW;
     // Client: 3 cards of ~200 DIP + title + link.
-    RECT want = {0, 0, Sc(24 * 2 + 3 * 200 + 2 * 14, dpi), Sc(84 + 2 * 158 + 14 + 6 + 28 + 18, dpi)};
+    RECT want = {0, 0, Sc(24 * 2 + 3 * 200 + 2 * 14, dpi), Sc(84 + 2 * 158 + 14 + 6 + 28 + 30, dpi)};
     AdjustWindowRectExForDpi(&want, style, FALSE, ex, dpi);
     int w = want.right - want.left, h = want.bottom - want.top;
     int x = (mi.rcWork.left + mi.rcWork.right - w) / 2, y = (mi.rcWork.top + mi.rcWork.bottom - h) / 2;
