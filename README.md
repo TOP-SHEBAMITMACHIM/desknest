@@ -224,4 +224,11 @@ clang++ -std=c++23 -O2 -municode -mwindows -static app.res.o ^
 - בתפריט הקצר של Windows 11 הפריט נמצא תחת **חדש ▸** ולא ברמה העליונה, כי Windows לא מאפשר להוסיף שם פריטים חיצוניים.
 - שולחנות עבודה וירטואליים מרובים לא נבדקו.
 
+---
+
+<p align="center">
+פותח על ידי <b>טופ שבמתמחים</b><br>
+<a href="https://mitmachim.top/user/%D7%98%D7%95%D7%A4-%D7%A9%D7%91%D7%9E%D7%AA%D7%9E%D7%97%D7%99%D7%9D">הפרופיל שלי במתמחים</a> · <a href="https://github.com/TOP-SHEBAMITMACHIM">GitHub</a>
+</p>
+
 </div>

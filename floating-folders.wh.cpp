@@ -3135,10 +3135,25 @@ static void UnregisterDesktopVerb() {
 }
 #endif
 
+// Explorer caches the list of types under "New"; if the cache predates our
+// type it never shows "Floating folder". Dropping the cache makes Explorer
+// rebuild it the next time the menu opens.
+static void RefreshNewMenuCache() {
+    const wchar_t* key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Discardable\\PostSetup\\ShellNew";
+    std::vector<wchar_t> buf(16384);
+    DWORD size = (DWORD)(buf.size() * sizeof(wchar_t));
+    if (RegGetValueW(HKEY_CURRENT_USER, key, L"Classes", RRF_RT_REG_MULTI_SZ, nullptr, buf.data(), &size) != ERROR_SUCCESS) return;
+    for (const wchar_t* p = buf.data(); *p; p += wcslen(p) + 1)
+        if (!_wcsicmp(p, L".ffolder")) return;
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, key, L"Classes");
+    FFLOG(L"Cleared Explorer's New-menu cache");
+}
+
 static void RegisterShellNew() {
 #ifdef FF_STANDALONE
     RegisterDesktopVerb();
 #endif
+    RefreshNewMenuCache();
     std::wstring name = Str(S_FolderTypeName);
     bool same = RegString(HKEY_CURRENT_USER, kShellNewExt, nullptr) == L"FloatingFolders.NewFolder" &&
                 RegString(HKEY_CURRENT_USER, kShellNewProgId, nullptr) == name;
@@ -3890,7 +3905,7 @@ static void PanelBeginRename() {
 
 enum MenuId {
     CMD_OPEN = 1, CMD_RENAME, CMD_CHANGE_ICON, CMD_CHOOSE_IMAGE, CMD_RESET_ICON, CMD_SIZE_S, CMD_SIZE_M, CMD_SIZE_L, CMD_SIZE_XL, CMD_LOCK, CMD_ADD_FILES,
-    CMD_ADD_FOLDER, CMD_DUPLICATE, CMD_DELETE, CMD_NEW_FOLDER, CMD_RUNAS, CMD_LOCATION, CMD_REMOVE, CMD_PROPERTIES, CMD_SORT, CMD_CLOSE, CMD_EXIT_TEST, CMD_DELETE_ITEM, CMD_SETTINGS, CMD_TOGGLE_SHOW, CMD_CHECK_UPDATES,
+    CMD_ADD_FOLDER, CMD_DUPLICATE, CMD_DELETE, CMD_NEW_FOLDER, CMD_RUNAS, CMD_LOCATION, CMD_REMOVE, CMD_PROPERTIES, CMD_SORT, CMD_CLOSE, CMD_EXIT_TEST, CMD_DELETE_ITEM, CMD_SETTINGS, CMD_TOGGLE_SHOW, CMD_CHECK_UPDATES, CMD_ABOUT,
 };
 
 static UINT MenuFlags() {
@@ -4509,6 +4524,7 @@ static LRESULT CALLBACK BackdropWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 
 #ifdef FF_STANDALONE
 static void OpenSettingsUi();
+static void OpenAboutUi();
 #endif
 
 static HMENU BuildFolderMenu(FFolder* f, UINT base, bool withGlobal) {
@@ -4544,6 +4560,7 @@ static HMENU BuildFolderMenu(FFolder* f, UINT base, bool withGlobal) {
 #ifdef FF_STANDALONE
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m, MF_STRING, base + CMD_SETTINGS, Str(S_Settings));
+        AppendMenuW(m, MF_STRING, base + CMD_ABOUT, Tr(L"About DeskNest", L"אודות DeskNest"));
         AppendMenuW(m, MF_STRING, base + CMD_EXIT_TEST, Str(S_ExitTestHost));
 #endif
     }
@@ -4655,6 +4672,9 @@ static void RunFolderCommand(int folderId, int cmd) {
             break;
         }
 #ifdef FF_STANDALONE
+        case CMD_ABOUT:
+            OpenAboutUi();
+            break;
         case CMD_SETTINGS:
             OpenSettingsUi();
             break;
@@ -4956,6 +4976,7 @@ static void ShowTrayMenu() {
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, CMD_SETTINGS, Str(S_Settings));
     AppendMenuW(m, MF_STRING, CMD_CHECK_UPDATES, Str(S_CheckUpdates));
+    AppendMenuW(m, MF_STRING, CMD_ABOUT, Tr(L"About DeskNest", L"אודות DeskNest"));
     AppendMenuW(m, MF_STRING, CMD_EXIT_TEST, Str(S_ExitTestHost));
     int cmd = RunMenu(m, pt, g_controller);
     DestroyMenu(m);
@@ -4997,6 +5018,9 @@ static void ShowTrayMenu() {
         }
         case CMD_CHECK_UPDATES:
             StartUpdateCheck(true);
+            break;
+        case CMD_ABOUT:
+            OpenAboutUi();
             break;
         case CMD_SETTINGS:
             OpenSettingsUi();
@@ -5628,6 +5652,204 @@ static void RebuildSettingsWindow(HWND hwnd) {
 }
 #endif
 
+#ifdef FF_STANDALONE
+// ---------------------------------------------------------------------------
+// About window
+// ---------------------------------------------------------------------------
+
+static const wchar_t kAboutClass[] = L"FloatingFolders.About";
+static HWND g_aboutWnd;
+static const wchar_t kAuthorForumUrl[] = L"https://mitmachim.top/user/טופ-שבמתמחים";
+static const wchar_t kAuthorGitHubUrl[] = L"https://github.com/TOP-SHEBAMITMACHIM";
+static const wchar_t kProjectUrl[] = L"https://github.com/TOP-SHEBAMITMACHIM/desknest";
+
+struct AboutLink {
+    RECT rc;
+    const wchar_t* url;
+    const wchar_t* en;
+    const wchar_t* he;
+    bool primary;
+};
+static std::vector<AboutLink> g_aboutLinks;
+static int g_aboutHover = -1;
+
+static void AboutLayout(HWND hwnd) {
+    int dpi = GetDpiForWindow(hwnd);
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    int pad = Sc(24, dpi), bh = Sc(36, dpi), gap = Sc(10, dpi);
+    int y = rc.bottom - pad - bh * 2 - gap;
+    int w = rc.right - pad * 2;
+    g_aboutLinks = {
+        {{pad, y, pad + w, y + bh}, kAuthorForumUrl, L"My profile on Mitmachim", L"הפרופיל שלי במתמחים", true},
+        {{pad, y + bh + gap, pad + (w - gap) / 2, y + bh * 2 + gap}, kAuthorGitHubUrl, L"My GitHub", L"הגיטהאב שלי", false},
+        {{pad + (w - gap) / 2 + gap, y + bh + gap, pad + w, y + bh * 2 + gap}, kProjectUrl, L"Source code", L"קוד המקור", false},
+    };
+    if (g_settings.hebrew) {  // mirror the bottom row
+        std::swap(g_aboutLinks[1].rc, g_aboutLinks[2].rc);
+    }
+}
+
+static void PaintAbout(HWND hwnd, HDC hdc) {
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    int dpi = GetDpiForWindow(hwnd);
+    SettingsColors col = GetSettingsColors();
+    Surface s;
+    if (!s.Ensure(rc.right, rc.bottom)) return;
+    {
+        Gdiplus::Bitmap canvas(rc.right, rc.bottom, rc.right * 4, PixelFormat32bppPARGB, (BYTE*)s.bits);
+        Gdiplus::Graphics g(&canvas);
+        SetupGraphics(g);
+        g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+        g.Clear(ColorA(col.bg, 255));
+
+        // App icon, large.
+        int ip = Sc(96, dpi);
+        HICON icon = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, ip, ip, 0);
+        if (icon) {
+            Gdiplus::Bitmap* bmp = BitmapFromHICON(icon, ip);
+            DestroyIcon(icon);
+            if (bmp) {
+                g.DrawImage(bmp, (float)(rc.right - ip) / 2, (float)Sc(24, dpi), (float)ip, (float)ip);
+                delete bmp;
+            }
+        }
+        float y = (float)Sc(24, dpi) + ip + Scf(10, dpi);
+        auto centered = [&](const std::wstring& t, float px, bool bold, COLORREF c, int lines = 1) {
+            TextOpts o;
+            o.px = px;
+            o.bold = bold;
+            o.lines = lines;
+            Gdiplus::RectF r(Scf(20, dpi), y, rc.right - Scf(40, dpi), px * 1.45f * lines);
+            DrawText2(g, t, r, c, 255, o);
+            y += px * 1.45f * lines + Scf(4, dpi);
+        };
+        centered(L"DeskNest", Scf(24, dpi), true, col.text);
+        centered(std::wstring(Tr(L"Version ", L"גרסה ")) + FF_APP_VERSION, Scf(13, dpi), false, col.sub);
+        y += Scf(6, dpi);
+        centered(Tr(L"Android-style floating folders for the Windows desktop.", L"תיקיות מרחפות בסגנון Android לשולחן העבודה של Windows."), Scf(14, dpi), false,
+                 col.text, 2);
+        centered(Tr(L"Made by TOP-SHEBAMITMACHIM", L"פותח על ידי טופ שבמתמחים"), Scf(13, dpi), false, col.sub);
+
+        for (size_t i = 0; i < g_aboutLinks.size(); i++) {
+            const AboutLink& l = g_aboutLinks[i];
+            Gdiplus::RectF br = RF(l.rc);
+            Gdiplus::GraphicsPath bp;
+            AddRoundRect(bp, br, Scf(8, dpi));
+            bool hover = (int)i == g_aboutHover;
+            if (l.primary) {
+                Gdiplus::SolidBrush fill(ColorA(col.accent, hover ? 225 : 255));
+                g.FillPath(&fill, &bp);
+            } else {
+                Gdiplus::SolidBrush fill(ColorA(col.card, 255));
+                g.FillPath(&fill, &bp);
+                if (hover) {
+                    Gdiplus::SolidBrush hb(col.dark ? Gdiplus::Color(14, 255, 255, 255) : Gdiplus::Color(10, 0, 0, 0));
+                    g.FillPath(&hb, &bp);
+                }
+                Gdiplus::Pen pen(ColorA(col.line, 255), Scf(1, dpi));
+                g.DrawPath(&pen, &bp);
+            }
+            TextOpts o;
+            o.px = Scf(14, dpi);
+            o.bold = l.primary;
+            o.lines = 1;
+            DrawText2(g, Tr(l.en, l.he), br, l.primary ? RGB(255, 255, 255) : col.text, 255, o);
+        }
+    }
+    BitBlt(hdc, 0, 0, rc.right, rc.bottom, s.dc, 0, 0, SRCCOPY);
+    s.Destroy();
+}
+
+static LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_CREATE:
+        case WM_SIZE:
+            AboutLayout(hwnd);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            PaintAbout(hwnd, hdc);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_MOUSEMOVE: {
+            int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp), hover = -1;
+            for (size_t i = 0; i < g_aboutLinks.size(); i++)
+                if (PointInRect(g_aboutLinks[i].rc, x, y)) hover = (int)i;
+            if (hover != g_aboutHover) {
+                g_aboutHover = hover;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, 0};
+            TrackMouseEvent(&tme);
+            SetCursor(LoadCursorW(nullptr, hover >= 0 ? IDC_HAND : IDC_ARROW));
+            return 0;
+        }
+        case WM_SETCURSOR:
+            if (LOWORD(lp) == HTCLIENT) return TRUE;
+            break;
+        case WM_MOUSELEAVE:
+            g_aboutHover = -1;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        case WM_LBUTTONUP: {
+            int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+            for (auto& l : g_aboutLinks)
+                if (PointInRect(l.rc, x, y)) ShellExecuteW(hwnd, L"open", l.url, nullptr, nullptr, SW_SHOWNORMAL);
+            return 0;
+        }
+        case WM_KEYDOWN:
+            if (wp == VK_ESCAPE) DestroyWindow(hwnd);
+            return 0;
+        case WM_DESTROY:
+            if (g_aboutWnd == hwnd) g_aboutWnd = nullptr;
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void OpenAboutUi() {
+    if (g_aboutWnd) {
+        ShowWindow(g_aboutWnd, SW_RESTORE);
+        SetForegroundWindow(g_aboutWnd);
+        return;
+    }
+    static bool registered = false;
+    if (!registered) {
+        WNDCLASSEXW wc = {sizeof(wc)};
+        wc.lpfnWndProc = AboutWndProc;
+        wc.hInstance = g_module;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.lpszClassName = kAboutClass;
+        wc.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
+        registered = RegisterClassExW(&wc) != 0;
+    }
+    POINT pt;
+    GetCursorPos(&pt);
+    HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    int dpi = MonitorDpi(mon);
+    MONITORINFO mi = {sizeof(mi)};
+    GetMonitorInfoW(mon, &mi);
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+    RECT want = {0, 0, Sc(380, dpi), Sc(440, dpi)};
+    AdjustWindowRectExForDpi(&want, style, FALSE, 0, dpi);
+    int w = want.right - want.left, h = want.bottom - want.top;
+    g_aboutWnd = CreateWindowExW(0, kAboutClass, Tr(L"About DeskNest", L"אודות DeskNest"), style, (mi.rcWork.left + mi.rcWork.right - w) / 2,
+                                 (mi.rcWork.top + mi.rcWork.bottom - h) / 2, w, h, nullptr, nullptr, g_module, nullptr);
+    if (!g_aboutWnd) return;
+    BOOL darkTitle = !WindowsUsesLightTheme();
+    DwmSetWindowAttribute(g_aboutWnd, 20, &darkTitle, sizeof(darkTitle));
+    ShowWindow(g_aboutWnd, SW_SHOW);
+    SetForegroundWindow(g_aboutWnd);
+}
+#endif
+
 // ---------------------------------------------------------------------------
 // Controller window, foreground tracking, lifecycle
 // ---------------------------------------------------------------------------
@@ -5726,6 +5948,7 @@ static void Shutdown() {
     g_pendingOps.clear();
 #ifdef FF_STANDALONE
     if (g_settingsWnd) DestroyWindow(g_settingsWnd);
+    if (g_aboutWnd) DestroyWindow(g_aboutWnd);
 #endif
 #ifdef FF_STANDALONE
     TrayRemove();

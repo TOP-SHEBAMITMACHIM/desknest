@@ -143,12 +143,11 @@ jobs:
         run: |
           Remove-Item out/app.res.o -ErrorAction SilentlyContinue
           Copy-Item floating-folders.wh.cpp out/mod.wh.cpp
-          # Copies from before the rename look for this name when updating.
-          Copy-Item out/DeskNestSetup.exe out/FloatingFoldersAppSetup.exe
           Copy-Item README.md out/ -ErrorAction SilentlyContinue
           Get-ChildItem out | Select-Object Name, Length
 
-      - name: Publish to the ci-latest release (artifact storage quota is full)
+      - name: Publish a test build to ci-latest (dev branch only)
+        if: github.ref != 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -171,4 +170,4 @@ jobs:
             $section = (Get-Content CHANGELOG.md -Raw) -split '(?m)^## ' | Where-Object { $_.StartsWith($ver) } | Select-Object -First 1
             if ($section) { $notes = '## ' + $section.Trim() + "`n`n" + $notes }
           }
-          gh release create "v$ver" out/DeskNestSetup.exe out/DeskNest.exe out/FloatingFoldersAppSetup.exe out/FloatingFoldersSetup.exe out/mod.wh.cpp --title "DeskNest $ver" --notes $notes --latest --target $env:GITHUB_SHA
+          gh release create "v$ver" out/DeskNestSetup.exe out/DeskNest.exe --title "DeskNest $ver" --notes $notes --latest --target $env:GITHUB_SHA
