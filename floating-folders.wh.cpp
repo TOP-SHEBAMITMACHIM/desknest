@@ -4540,7 +4540,7 @@ static LRESULT CALLBACK BackdropWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 
 #ifdef FF_STANDALONE
 static void OpenSettingsUi();
-static void OpenAboutUi();
+static void OpenAboutUi(bool show = true);
 #endif
 
 static HMENU BuildFolderMenu(FFolder* f, UINT base, bool withGlobal) {
@@ -5618,8 +5618,8 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-static void OpenSettingsUiAt(const POINT* topLeft) {
-    if (g_settingsWnd) {
+static void OpenSettingsUiAt(const POINT* topLeft, bool show = true) {
+    if (g_settingsWnd && show) {
         ShowWindow(g_settingsWnd, SW_RESTORE);
         SetForegroundWindow(g_settingsWnd);
         return;
@@ -5651,6 +5651,7 @@ static void OpenSettingsUiAt(const POINT* topLeft) {
     if (!g_settingsWnd) return;
     BOOL darkTitle = !WindowsUsesLightTheme();
     DwmSetWindowAttribute(g_settingsWnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &darkTitle, sizeof(darkTitle));
+    if (!show) return;
     ShowWindow(g_settingsWnd, SW_SHOW);
     SetForegroundWindow(g_settingsWnd);
 }
@@ -5830,8 +5831,8 @@ static LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-static void OpenAboutUi() {
-    if (g_aboutWnd) {
+static void OpenAboutUi(bool show) {
+    if (g_aboutWnd && show) {
         ShowWindow(g_aboutWnd, SW_RESTORE);
         SetForegroundWindow(g_aboutWnd);
         return;
@@ -5861,8 +5862,115 @@ static void OpenAboutUi() {
     if (!g_aboutWnd) return;
     BOOL darkTitle = !WindowsUsesLightTheme();
     DwmSetWindowAttribute(g_aboutWnd, 20, &darkTitle, sizeof(darkTitle));
+    if (!show) return;
     ShowWindow(g_aboutWnd, SW_SHOW);
     SetForegroundWindow(g_aboutWnd);
+}
+#endif
+
+#ifdef FF_STANDALONE
+// ---------------------------------------------------------------------------
+// Screenshot mode (DESKNEST_SCREENSHOTS=<folder>): renders the folders, an open
+// panel and the settings window over <folder>\wallpaper.png into PNG files,
+// without showing anything on screen, then exits. For README/forum pictures
+// that can't contain anything from the real desktop.
+// ---------------------------------------------------------------------------
+
+static bool PngEncoder(CLSID* out) {
+    UINT num = 0, size = 0;
+    if (Gdiplus::GetImageEncodersSize(&num, &size) != Gdiplus::Ok || !size) return false;
+    std::vector<BYTE> buf(size);
+    auto* enc = (Gdiplus::ImageCodecInfo*)buf.data();
+    if (Gdiplus::GetImageEncoders(num, size, enc) != Gdiplus::Ok) return false;
+    for (UINT i = 0; i < num; i++)
+        if (wcscmp(enc[i].MimeType, L"image/png") == 0) {
+            *out = enc[i].Clsid;
+            return true;
+        }
+    return false;
+}
+
+static void SavePng(Gdiplus::Bitmap* bmp, const std::wstring& path) {
+    CLSID png;
+    if (PngEncoder(&png)) bmp->Save(path.c_str(), &png, nullptr);
+}
+
+static void DrawSurface(Gdiplus::Graphics& g, Surface& s, int x, int y) {
+    if (!s.bits) return;
+    Gdiplus::Bitmap b(s.w, s.h, s.w * 4, PixelFormat32bppPARGB, (BYTE*)s.bits);
+    g.DrawImage(&b, x, y, s.w, s.h);
+}
+
+static void RenderScreenshots(const std::wstring& dir) {
+    std::unique_ptr<Gdiplus::Bitmap> wall(Gdiplus::Bitmap::FromFile((dir + L"\\wallpaper.png").c_str()));
+    if (!wall || wall->GetLastStatus() != Gdiplus::Ok) return;
+    int W = (int)wall->GetWidth(), H = (int)wall->GetHeight();
+    // Screen position the wallpaper stands for (folders are placed relative to it).
+    int ox = 360, oy = 120;
+    wchar_t buf[64];
+    if (GetEnvironmentVariableW(L"DESKNEST_SHOT_ORIGIN", buf, 64)) swscanf(buf, L"%d,%d", &ox, &oy);
+
+    // 1. Folders on the desktop.
+    Gdiplus::Bitmap desk(W, H, PixelFormat32bppPARGB);
+    {
+        Gdiplus::Graphics g(&desk);
+        g.DrawImage(wall.get(), 0, 0, W, H);
+        for (auto& f : g_folders) {
+            TileLayout(f.get());
+            TileRender(f.get());
+            DrawSurface(g, f->surf, f->rc.left - ox, f->rc.top - oy);
+        }
+    }
+    SavePng(&desk, dir + L"\\desktop.png");
+
+    // 2. The first folder, open. Its blur comes from the picture above.
+    if (!g_folders.empty()) {
+        FFolder* f = g_folders[0].get();
+        g_panel.folderId = f->id;
+        g_panel.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW, kPanelClass, L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, g_module, nullptr);  // never shown
+        g_panel.scroll = 0;
+        g_panel.hover = g_panel.selected = g_panel.dropIndex = -1;
+        g_panel.animating = false;
+        PanelComputeGeometry(f);
+        g_panel.monitor = {ox, oy, ox + W, oy + H};
+        int radius = Sc(g_settings.blurRadius, g_panel.dpi), scale = Clamp(radius / 6, 1, 4);
+        int sw = (W + scale - 1) / scale, sh = (H + scale - 1) / scale;
+        Gdiplus::Bitmap small(sw, sh, PixelFormat32bppPARGB);
+        {
+            Gdiplus::Graphics g(&small);
+            g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
+            g.DrawImage(&desk, 0, 0, sw, sh);
+        }
+        BlurBitmap(&small, std::max(1, radius / scale));
+        g_panel.backdrop.reset(small.Clone(0, 0, sw, sh, PixelFormat32bppPARGB));
+        g_panel.backdropScale = scale;
+        PanelRenderContent();
+        Gdiplus::Bitmap open(W, H, PixelFormat32bppPARGB);
+        {
+            Gdiplus::Graphics g(&open);
+            g.DrawImage(&desk, 0, 0, W, H);
+            if (g_panel.content) g.DrawImage(g_panel.content.get(), g_panel.rc.left - ox, g_panel.rc.top - oy);
+        }
+        SavePng(&open, dir + L"\\panel.png");
+    }
+
+    // 3. Settings and About windows (created, never shown).
+    auto shoot = [&](HWND hwnd, void (*paint)(HWND, HDC), const wchar_t* name) {
+        if (!hwnd) return;
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        Surface s;
+        if (!s.Ensure(rc.right, rc.bottom)) return;
+        paint(hwnd, s.dc);
+        for (size_t i = 0; i < (size_t)rc.right * rc.bottom; i++) s.bits[i] |= 0xFF000000;  // opaque
+        Gdiplus::Bitmap b(s.w, s.h, s.w * 4, PixelFormat32bppPARGB, (BYTE*)s.bits);
+        SavePng(&b, dir + L"\\" + name);
+        s.Destroy();
+    };
+    OpenSettingsUiAt(nullptr, false);
+    shoot(g_settingsWnd, PaintSettings, L"settings.png");
+    OpenAboutUi(false);
+    shoot(g_aboutWnd, PaintAbout, L"about.png");
 }
 #endif
 
@@ -6267,6 +6375,15 @@ static DWORD WINAPI UiThreadProc(LPVOID) {
         CreateFolderWindow(f.get());
     }
     ApplySettings(true);
+#ifdef FF_STANDALONE
+    {
+        wchar_t shotDir[MAX_PATH];
+        if (GetEnvironmentVariableW(L"DESKNEST_SCREENSHOTS", shotDir, MAX_PATH)) {
+            RenderScreenshots(shotDir);  // pictures only: nothing shown, nothing saved
+            ExitProcess(0);
+        }
+    }
+#endif
     RegisterShellNew();
     StartDesktopWatch();
 #ifdef FF_STANDALONE
