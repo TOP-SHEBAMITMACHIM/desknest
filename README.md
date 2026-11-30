@@ -15,7 +15,24 @@ Explorer. הוראות התקנה בעברית בסוף הקובץ.
 | `test/test_host.cpp` | Builds the same source as a standalone EXE for testing without injecting into Explorer. |
 | `.github/workflows/build.yml` | CI: downloads the official Windhawk installer, extracts its clang toolchain, compiles the mod with the exact flags Windhawk uses, and builds the test EXE. |
 
-## Install (import into Windhawk)
+## Install — one click
+
+Download **`FloatingFoldersSetup.exe`** from the `ci-latest` release and run it
+(one UAC prompt). It:
+
+1. installs Windhawk silently if it isn't installed (official offline installer
+   from GitHub, `/S`);
+2. registers the precompiled mod with the Windhawk engine (DLL in
+   `%ProgramData%\Windhawk\Engine\Mods4`, config and default settings in
+   `HKLM\SOFTWARE\Windhawk\Engine\Mods\local@floating-folders`, source in
+   `%ProgramData%\Windhawk\ModsSource`, so it also appears in Windhawk);
+3. the engine notices the new registration and loads the mod into Explorer
+   immediately. No restart, no Windhawk UI needed.
+
+Uninstall from *Settings → Apps* ("Floating Folders (Windhawk mod)"). Your
+files in `%USERPROFILE%\Floating Folders` are never deleted by the uninstaller.
+
+## Install manually (import into Windhawk)
 
 1. Install Windhawk from https://windhawk.net.
 2. Windhawk → **Create a new mod** (or *Explore* → the `…` menu → *Create a new mod*).
@@ -75,11 +92,12 @@ every normal window:
 **When they are shown** (no polling). An out-of-context WinEvent hook on
 `EVENT_SYSTEM_FOREGROUND` (plus minimize start/end) drives everything:
 
-* *desktopFocused* (default): the folders are visible only while the active
+* *desktopLayer* (default): anchored to the desktop like its icons: always
+  there, covered by normal windows, brought up with the desktop on Win+D.
+* *desktopFocused*: the folders are visible only while the active
   window is the desktop (`Progman`/`WorkerW`) or one of the mod's own windows.
   Activating any other app hides them (with a fade). Transient shell surfaces
   (taskbar, Start, Alt+Tab, tray overflow, menus) don't change the state.
-* *desktopLayer*: always shown, like desktop icons, so other windows cover them.
 * On every foreground change the folders are re-pinned above the desktop host,
   which handles Win+D / "show desktop" (the host is raised above all windows)
   and leaving it again. A single 350 ms one-shot timer re-pins once more after
@@ -117,13 +135,29 @@ work area when displayed (the stored position is kept, so a folder returns when
 its monitor is reconnected). `WM_DISPLAYCHANGE`/work-area changes trigger a
 relayout.
 
-**Items.** Items are references, stored as desktop-absolute shell parsing names
-(file paths, `::{CLSID}` items, `shell:AppsFolder\…` apps). Drag in: any shell
-data object (Explorer, desktop, Start) via `SHCreateShellItemArrayFromDataObject`;
-the drop effect is *link*, so the source file is never moved or deleted. Drag
-out: the item's real shell data object (`BHID_DataObject`) with preferred effect
-*link* (drop on the desktop/Explorer → shortcut). Dragging between folders and
-reordering inside a panel are handled by the mod's own drop targets. Launching
+**Items are real files.** Every floating folder is a real directory,
+`%USERPROFILE%\Floating Folders\<id>`. Dropping a file or shortcut from the
+desktop **moves it** into the folder (no extra shortcut is created), like an
+Android home-screen folder. Other sources follow Explorer's rules: same drive →
+move, other drive → copy, programs (`.exe`) and Start-menu apps → a shortcut;
+Ctrl = copy, Alt = shortcut, Shift = move. The move is done with
+`IFileOperation` (progress, conflict renaming, UAC, Ctrl+Z undo) after the drop
+returns, reported to the source as an optimized move so the source never
+deletes anything. Dragging an item out to the desktop or Explorer moves it back
+out; *Move to desktop* in the item menu does the same; deleting a floating
+folder moves all its files back to the desktop first (the folder is kept if
+that fails). Files added to the directory from outside show up in the folder.
+Reordering inside a panel and moving between floating folders are handled by
+the mod's own drop targets.
+
+**Desktop right-click menu.** *New ▸ Floating folder* is added to the desktop
+menu on Windows 10 and 11 (including the compact Windows 11 menu) through a
+`ShellNew` file type: the mod watches the desktop (`SHChangeNotifyRegister`),
+deletes the empty `.ffolder` file Explorer creates and puts a new floating
+folder there, ready to rename. In the classic menu (Windows 10, *Show more
+options* on Windows 11) the mod also adds **New floating folder** at the top of
+the background menu by hooking `TrackPopupMenu(Ex)` for the desktop's
+`SHELLDLL_DefView` only. Both are removed when the mod is unloaded. Launching
 uses `ShellExecuteEx` with the item's PIDL (also *Run as administrator*, *Open
 file location*, *Properties*). Icons come from `IShellItemImageFactory` and are
 cached per size.
@@ -158,6 +192,25 @@ list. So:
 
 ## What was tested, and how
 
+Version 1.1 (this version):
+
+* Installer, on a clean GitHub Windows runner: downloads and silently installs
+  Windhawk, registers the mod (DLL, source, all default settings), uninstall
+  removes the registration. Runs on every push.
+* Real-file storage, with the test build on Windows 11 and a real file on the
+  desktop: adding it moves it into the folder, *Move to desktop* moves it back,
+  deleting the floating folder returns its files to the desktop and removes the
+  storage directory.
+* *New ▸ Floating folder*: creating the `.ffolder` file on the desktop makes
+  the mod delete it and create a floating folder at the cursor with the rename
+  box open.
+
+Not yet run inside Explorer: the classic-menu hook and the drag-from-desktop
+drop handler itself (the move it triggers is the tested code path above).
+
+Version 1.0:
+
+
 Compiled on GitHub Actions with the toolchain from the official Windhawk 1.7.3
 offline installer and Windhawk's exact compile flags: no errors, no warnings
 with `-Wall -Wextra`.
@@ -187,9 +240,6 @@ until run under Windhawk.
   wallpaper behind it isn't live-blurred. Folder bubbles use a tint, not blur.
   (System Acrylic/Mica can't be combined with per-pixel-alpha layered windows
   or custom corner radii, which is why the mod renders its own blur.)
-* In the default *desktopFocused* mode the folders are hidden while an Explorer
-  window is active, so drag files in from the desktop, use *Add files…*, or
-  switch to *desktopLayer* mode to drag from Explorer windows.
 * Virtual desktops: windows of the shell process may show on all desktops;
   not tested.
 
