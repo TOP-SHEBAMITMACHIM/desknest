@@ -146,7 +146,7 @@
 | `language` | `auto` | `he` / `en` / `auto` (לפי Windows) |
 | `theme` | `auto` | `auto` / `dark` / `light` / `glass` / `custom` (רק `custom` משתמש בצבעים ובאטימות שלמטה) |
 | `appearance.bubbleShape` | `rounded` | `rounded` / `circle` / `none` |
-| `hotkey` | `Win+Alt+F` | קיצור להצגת כל התיקיות. ריק = כבוי |
+| `hotkey` | `Ctrl+Alt+F` | קיצור להצגת כל התיקיות. ריק = כבוי |
 | `visibilityMode` | `desktopLayer` | `desktopLayer`: מעוגן לשולחן העבודה כמו הסמלים. `desktopFocused`: גלוי רק כששולחן העבודה פעיל |
 | `enabled` | `true` | הצגה/הסתרה של כל התיקיות |
 | `appearance.opacity` | `55` | אטימות הרקע (0–100) |

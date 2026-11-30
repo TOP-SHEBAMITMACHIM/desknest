@@ -74,9 +74,9 @@ default install). It survives Explorer and Windows restarts.
   - light: Light
   - glass: Colorful glass
   - custom: Custom colors (below)
-- hotkey: Win+Alt+F
+- hotkey: Ctrl+Alt+F
   $name: Hotkey that brings all folders above windows
-  $description: e.g. Win+Alt+F, Ctrl+Alt+F; empty to disable
+  $description: e.g. Ctrl+Alt+F, Ctrl+Alt+D; empty to disable
 - language: auto
   $name: Language
   $options:
@@ -334,7 +334,7 @@ struct Settings {
     bool autoUpdate = true;
     std::wstring theme = L"auto";          // auto, dark, light, glass, custom
     std::wstring bubbleShape = L"rounded"; // rounded, circle, none
-    std::wstring hotkey = L"Win+Alt+F";
+    std::wstring hotkey = L"Ctrl+Alt+F";
     bool glass = false;                    // colourful bubbles + light glass panel
     bool lightTheme = false;
 };
@@ -459,7 +459,9 @@ static void LoadSettings() {
     auto orDefault = [](std::wstring v, const wchar_t* def) { return v.empty() ? std::wstring(def) : v; };
     s.theme = orDefault(SettingStr(L"theme", L"auto"), L"auto");
     s.bubbleShape = orDefault(SettingStr(L"appearance.bubbleShape", L"rounded"), L"rounded");
-    s.hotkey = SettingStr(L"hotkey", L"Win+Alt+F");
+    s.hotkey = SettingStr(L"hotkey", L"Ctrl+Alt+F");
+    // 1.0.0's default, which Windows 11 keeps for itself.
+    if (s.hotkey == L"Win+Alt+F") s.hotkey = L"Ctrl+Alt+F";
     // Themes replace the colours; "custom" keeps the ones above.
     std::wstring theme = s.theme == L"auto" ? (WindowsUsesLightTheme() ? L"light" : L"dark") : s.theme;
     if (theme == L"dark") {
@@ -1429,7 +1431,7 @@ static const char kDefaultSettings[] = R"({
   "autoUpdate": true,
   "theme": "auto",
   "appearance.bubbleShape": "rounded",
-  "hotkey": "Win+Alt+F"
+  "hotkey": "Ctrl+Alt+F"
 }
 )";
 
@@ -4486,7 +4488,15 @@ static void RegisterAppHotkey() {
     UnregisterHotKey(g_controller, 1);
     UINT mods, vk;
     if (!ParseHotkey(g_settings.hotkey, &mods, &vk)) return;
-    if (!RegisterHotKey(g_controller, 1, mods | MOD_NOREPEAT, vk)) FFLOG(L"Hotkey %ls is taken (%u)", g_settings.hotkey.c_str(), GetLastError());
+    if (RegisterHotKey(g_controller, 1, mods | MOD_NOREPEAT, vk)) return;
+    FFLOG(L"Hotkey %ls is taken (%u)", g_settings.hotkey.c_str(), GetLastError());
+    // Another program (or Windows itself) owns it: use the first free one of these.
+    for (const wchar_t* alt : {L"Ctrl+Alt+F", L"Ctrl+Alt+D", L"Win+Alt+Z", L"Ctrl+Shift+Space"}) {
+        if (ParseHotkey(alt, &mods, &vk) && RegisterHotKey(g_controller, 1, mods | MOD_NOREPEAT, vk)) {
+            FFLOG(L"Using %ls instead", alt);
+            return;
+        }
+    }
 }
 
 static void EnterOverlay() {
@@ -5184,9 +5194,9 @@ static const std::vector<OptRow>& OptionRows() {
          {{L"doubleClick", L"Double click", L"לחיצה כפולה"}, {L"singleClick", L"Single click", L"לחיצה אחת"}}},
         {L"appearance.iconSize", L"Icon size", L"גודל סמלים", false, false, {{L"40", L"Small", L"קטן"}, {L"48", L"Medium", L"בינוני"}, {L"64", L"Large", L"גדול"}}},
         {L"hotkey", L"All folders hotkey", L"קיצור לכל התיקיות", false, false,
-         {{L"Win+Alt+F", L"Win+Alt+F", L"Win+Alt+F"},
-          {L"Ctrl+Alt+F", L"Ctrl+Alt+F", L"Ctrl+Alt+F"},
-          {L"Win+Shift+F", L"Win+Shift+F", L"Win+Shift+F"},
+         {{L"Ctrl+Alt+F", L"Ctrl+Alt+F", L"Ctrl+Alt+F"},
+          {L"Ctrl+Alt+D", L"Ctrl+Alt+D", L"Ctrl+Alt+D"},
+          {L"Win+Alt+Z", L"Win+Alt+Z", L"Win+Alt+Z"},
           {L"", L"None", L"ללא"}}},
         {L"appearance.showLabels", L"Names under folders", L"שם מתחת לתיקייה", true, true, {}},
         {L"appearance.animations", L"Animations", L"אנימציות", true, true, {}},
