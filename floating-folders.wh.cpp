@@ -221,7 +221,7 @@ enum StrId {
     S_Duplicate, S_Delete, S_NewFolder, S_RunAdmin, S_OpenLocation, S_Remove,
     S_Properties, S_SortByName, S_Close, S_EmptyHint, S_DeleteConfirm,
     S_Missing, S_DefaultName, S_NewFolderName, S_CopySuffix, S_Images,
-    S_ExitTestHost, S_MoveToDesktop, S_DeleteItem, S_FolderTypeName, S_Count
+    S_ExitTestHost, S_MoveToDesktop, S_DeleteItem, S_FolderTypeName, S_Settings, S_Count
 };
 
 static const wchar_t* const kStringsEn[S_Count] = {
@@ -233,8 +233,8 @@ static const wchar_t* const kStringsEn[S_Count] = {
     L"Drag apps, files or shortcuts here",
     L"Delete the folder \"%ls\"?\n\nThe files inside it are moved back to the desktop.",
     L"\"%ls\" can't be found.\n\nRemove it from the folder?",
-    L"Folder", L"New folder", L" - Copy", L"Images and icons", L"Exit test host",
-    L"Move to desktop", L"Delete", L"Floating folder",
+    L"Folder", L"New folder", L" - Copy", L"Images and icons", L"Exit Floating Folders",
+    L"Move to desktop", L"Delete", L"Floating folder", L"Settings\u2026",
 };
 
 static const wchar_t* const kStringsHe[S_Count] = {
@@ -267,10 +267,11 @@ static const wchar_t* const kStringsHe[S_Count] = {
     L"\u05EA\u05D9\u05E7\u05D9\u05D9\u05D4 \u05D7\u05D3\u05E9\u05D4",      // תיקייה חדשה
     L" - \u05E2\u05D5\u05EA\u05E7",                                        //  - עותק
     L"\u05EA\u05DE\u05D5\u05E0\u05D5\u05EA \u05D5\u05E1\u05DE\u05DC\u05D9\u05DD",  // תמונות וסמלים
-    L"\u05E1\u05D2\u05D5\u05E8 \u05D0\u05EA \u05EA\u05D5\u05DB\u05E0\u05EA \u05D4\u05D1\u05D3\u05D9\u05E7\u05D4",  // סגור את תוכנת הבדיקה
+    L"יציאה מהתיקיות המרחפות",
     L"העבר לשולחן העבודה",
     L"מחק",
     L"תיקייה מרחפת",
+    L"הגדרות\u2026",
 };
 
 // ---------------------------------------------------------------------------
@@ -326,24 +327,20 @@ static int Clamp(int v, int lo, int hi) {
 }
 
 #ifdef FF_STANDALONE
-// The standalone test host has no Windhawk settings store: use the schema
-// defaults, optionally overridden through environment variables (FF_<NAME>).
+// The standalone app keeps its settings in settings.json next to its data
+// (same keys as the Windhawk settings, e.g. "appearance.opacity").
+static int StandaloneSettingInt(const wchar_t* name, int def);
+static std::wstring StandaloneSettingStr(const wchar_t* name, const wchar_t* def);
 static int SettingInt(const wchar_t* name, int def) {
-    std::wstring env = L"FF_";
-    for (const wchar_t* p = name; *p; p++) env += (*p == L'.') ? L'_' : *p;
-    wchar_t buf[64];
-    if (GetEnvironmentVariableW(env.c_str(), buf, 64)) return _wtoi(buf);
-    return def;
+    return StandaloneSettingInt(name, def);
 }
 static std::wstring SettingStr(const wchar_t* name, const wchar_t* def) {
-    std::wstring env = L"FF_";
-    for (const wchar_t* p = name; *p; p++) env += (*p == L'.') ? L'_' : *p;
-    wchar_t buf[512];
-    if (GetEnvironmentVariableW(env.c_str(), buf, 512)) return buf;
-    return def;
+    return StandaloneSettingStr(name, def);
 }
-static std::wstring SettingStrIndexed(const wchar_t*, int, const wchar_t* def) {
-    return def;
+static std::wstring SettingStrIndexed(const wchar_t* fmt, int index, const wchar_t* def) {
+    wchar_t key[128];
+    swprintf(key, _countof(key), fmt, index);
+    return StandaloneSettingStr(key, def);
 }
 #else
 static int SettingInt(const wchar_t* name, int) {
@@ -1301,15 +1298,84 @@ static std::wstring DataDirectory() {
     std::wstring dir;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local))) {
         dir = local;
-#ifdef FF_STANDALONE
-        dir += L"\\FloatingFoldersTest";
-#else
         dir += L"\\FloatingFolders";
-#endif
     }
     CoTaskMemFree(local);
     return dir;
 }
+
+
+#ifdef FF_STANDALONE
+// ---------------------------------------------------------------------------
+// Standalone settings file
+// ---------------------------------------------------------------------------
+
+static JVal g_settingsFile;
+static std::wstring g_settingsPath;
+
+static const char kDefaultSettings[] = R"({
+  "language": "auto",
+  "visibilityMode": "desktopLayer",
+  "enabled": true,
+  "appearance.opacity": 55,
+  "appearance.blurRadius": 24,
+  "appearance.backgroundColor": "#202428",
+  "appearance.textColor": "#FFFFFF",
+  "appearance.iconSize": 48,
+  "appearance.iconSpacing": 14,
+  "appearance.cornerRadius": 22,
+  "appearance.tileSize": 64,
+  "appearance.shadow": true,
+  "appearance.animations": true,
+  "appearance.animationDuration": 180,
+  "appearance.showLabels": true,
+  "behavior.openFolderWith": "doubleClick",
+  "behavior.launchItemWith": "doubleClick",
+  "behavior.closeAfterLaunch": true
+}
+)";
+
+static void LoadSettingsFile() {
+    g_settingsFile = JVal();
+    if (g_settingsPath.empty()) return;
+    if (GetFileAttributesW(g_settingsPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        HANDLE h = CreateFileW(g_settingsPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            DWORD written = 0;
+            WriteFile(h, kDefaultSettings, (DWORD)(sizeof(kDefaultSettings) - 1), &written, nullptr);
+            CloseHandle(h);
+        }
+    }
+    HANDLE h = CreateFileW(g_settingsPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    std::string data(64 * 1024, '\0');
+    DWORD read = 0;
+    ReadFile(h, data.data(), (DWORD)data.size(), &read, nullptr);
+    CloseHandle(h);
+    data.resize(read);
+    JVal v;
+    if (JParser(FromUtf8(data)).Parse(&v) && v.t == JVal::Obj) g_settingsFile = std::move(v);
+    else FFLOG(L"settings.json couldn't be parsed; using defaults");
+}
+
+static int StandaloneSettingInt(const wchar_t* name, int def) {
+    const JVal* v = g_settingsFile.Get(name);
+    if (!v) return def;
+    if (v->t == JVal::Bool) return v->b ? 1 : 0;
+    if (v->t == JVal::Num) return (int)std::lround(v->n);
+    return def;
+}
+
+static std::wstring StandaloneSettingStr(const wchar_t* name, const wchar_t* def) {
+    const JVal* v = g_settingsFile.Get(name);
+    return (v && v->t == JVal::Str) ? v->s : std::wstring(def);
+}
+
+static void OpenSettingsFile() {
+    LoadSettingsFile();  // makes sure the file exists
+    ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + g_settingsPath + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+}
+#endif
 
 static void SaveData() {
     if (g_dataPath.empty()) return;
@@ -1540,11 +1606,7 @@ static void InitStorePaths() {
     g_desktopDir = KnownFolderPath(FOLDERID_Desktop);
     g_publicDesktopDir = KnownFolderPath(FOLDERID_PublicDesktop);
     std::wstring profile = KnownFolderPath(FOLDERID_Profile);
-#ifdef FF_STANDALONE
-    g_storeRoot = profile + L"\\Floating Folders (test)";
-#else
     g_storeRoot = profile + L"\\Floating Folders";
-#endif
 }
 
 static std::wstring FolderDir(const FFolder* f) {
@@ -2844,8 +2906,16 @@ static void StartDesktopWatch() {
     int n = 0;
     if (user) entries[n++] = {user, FALSE};
     if (pub) entries[n++] = {pub, FALSE};
-    if (n) g_shNotifyId = SHChangeNotifyRegister(g_controller, SHCNRF_ShellLevel | SHCNRF_InterruptLevel | SHCNRF_NewDelivery, SHCNE_CREATE | SHCNE_RENAMEITEM,
-                                                 WM_APP_SHELLNOTIFY, n, entries);
+    SHChangeNotifyEntry all[3] = {entries[0], entries[1], {}};
+    PIDLIST_ABSOLUTE dataDir = nullptr;
+#ifdef FF_STANDALONE
+    if (!g_dataPath.empty() && SUCCEEDED(SHParseDisplayName(ParentDir(g_dataPath).c_str(), nullptr, &dataDir, 0, nullptr)) && dataDir)
+        all[n++] = {dataDir, FALSE};
+#endif
+    if (n) g_shNotifyId = SHChangeNotifyRegister(g_controller, SHCNRF_ShellLevel | SHCNRF_InterruptLevel | SHCNRF_NewDelivery,
+                                                 SHCNE_CREATE | SHCNE_RENAMEITEM | SHCNE_UPDATEITEM,
+                                                 WM_APP_SHELLNOTIFY, n, all);
+    CoTaskMemFree(dataDir);
     CoTaskMemFree(user);
     CoTaskMemFree(pub);
 }
@@ -2880,6 +2950,12 @@ static void OnShellNotify(WPARAM wp, LPARAM lp) {
     wchar_t buf[MAX_PATH];
     if (item && SHGetPathFromIDListW(item, buf)) path = buf;
     SHChangeNotification_Unlock(lock);
+#ifdef FF_STANDALONE
+    if (!path.empty() && SamePath(path, g_settingsPath)) {
+        PostMessageW(g_controller, WM_APP_SETTINGS, 0, 0);
+        return;
+    }
+#endif
     if (path.empty() || _wcsicmp(PathFindExtensionW(path.c_str()), L".ffolder") != 0) return;
     if (!FileExists(path)) return;
     FFLOG(L"New floating folder requested via %ls", path.c_str());
@@ -3522,7 +3598,7 @@ static void PanelBeginRename() {
 
 enum MenuId {
     CMD_OPEN = 1, CMD_RENAME, CMD_CHANGE_ICON, CMD_CHOOSE_IMAGE, CMD_RESET_ICON, CMD_SIZE_S, CMD_SIZE_M, CMD_SIZE_L, CMD_SIZE_XL, CMD_LOCK, CMD_ADD_FILES,
-    CMD_ADD_FOLDER, CMD_DUPLICATE, CMD_DELETE, CMD_NEW_FOLDER, CMD_RUNAS, CMD_LOCATION, CMD_REMOVE, CMD_PROPERTIES, CMD_SORT, CMD_CLOSE, CMD_EXIT_TEST, CMD_DELETE_ITEM,
+    CMD_ADD_FOLDER, CMD_DUPLICATE, CMD_DELETE, CMD_NEW_FOLDER, CMD_RUNAS, CMD_LOCATION, CMD_REMOVE, CMD_PROPERTIES, CMD_SORT, CMD_CLOSE, CMD_EXIT_TEST, CMD_DELETE_ITEM, CMD_SETTINGS,
 };
 
 static UINT MenuFlags() {
@@ -3862,6 +3938,7 @@ static void ShowTileMenu(FFolder* f, POINT pt) {
     AppendMenuW(m, MF_STRING, CMD_NEW_FOLDER, Str(S_NewFolder));
 #ifdef FF_STANDALONE
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, CMD_SETTINGS, Str(S_Settings));
     AppendMenuW(m, MF_STRING, CMD_EXIT_TEST, Str(S_ExitTestHost));
 #endif
     int folderId = f->id;
@@ -3960,6 +4037,11 @@ static void ShowTileMenu(FFolder* f, POINT pt) {
             NewFolderWithRename(at);
             break;
         }
+#ifdef FF_STANDALONE
+        case CMD_SETTINGS:
+            OpenSettingsFile();
+            break;
+#endif
         case CMD_EXIT_TEST:
             PostMessageW(g_controller, WM_APP_QUIT, 0, 0);
             break;
@@ -4106,6 +4188,9 @@ static LRESULT CALLBACK ControllerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             if (wp == SPI_SETWORKAREA || wp == SPI_SETNONCLIENTMETRICS) SetTimer(hwnd, TIMER_DISPLAY, 300, nullptr);
             break;
         case WM_APP_SETTINGS:
+#ifdef FF_STANDALONE
+            LoadSettingsFile();
+#endif
             if (!g_quitting) ApplySettings(false);
             return 0;
         case WM_APP_QUIT:
@@ -4131,6 +4216,7 @@ static LRESULT CALLBACK ControllerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         case WM_COPYDATA: {
             // Test-only commands (standalone build): "import <id> <path>",
             // "remove <id> <index>", "delete <id>", "dump".
+            if (!GetEnvironmentVariableW(L"FF_TEST_COMMANDS", nullptr, 0)) break;
             auto* cds = (COPYDATASTRUCT*)lp;
             std::wstring cmd((const wchar_t*)cds->lpData, cds->cbData / sizeof(wchar_t));
             while (!cmd.empty() && !cmd.back()) cmd.pop_back();
@@ -4221,11 +4307,8 @@ static DWORD WINAPI UiThreadProc(LPVOID) {
     wchar_t mutexName[64];
     DWORD session = 0;
     ProcessIdToSessionId(GetCurrentProcessId(), &session);
-#ifdef FF_STANDALONE
-    swprintf(mutexName, _countof(mutexName), L"Local\\FloatingFoldersTest.%u", session);
-#else
+    // Shared by the Windhawk mod and the standalone app: never both at once.
     swprintf(mutexName, _countof(mutexName), L"Local\\FloatingFolders.%u", session);
-#endif
     g_instanceMutex = CreateMutexW(nullptr, TRUE, mutexName);
     bool duplicate = g_instanceMutex && GetLastError() == ERROR_ALREADY_EXISTS;
 
@@ -4251,6 +4334,17 @@ static DWORD WINAPI UiThreadProc(LPVOID) {
         SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
         g_dataPath = dir + L"\\folders.json";
     }
+#ifdef FF_STANDALONE
+    g_settingsPath = dir + L"\\settings.json";
+    LoadSettingsFile();
+    if (GetFileAttributesW(g_dataPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        // Coming from the Windhawk version: take its folders over.
+        wchar_t pd[MAX_PATH];
+        if (ExpandEnvironmentStringsW(L"%ProgramData%\\Windhawk\\Engine\\ModsWritable\\mod-storage\\local@floating-folders\\folders.json", pd, MAX_PATH) &&
+            CopyFileW(pd, g_dataPath.c_str(), TRUE))
+            FFLOG(L"Imported folders from the Windhawk mod");
+    }
+#endif
     LoadSettings();
     InitStorePaths();
     SHCreateDirectoryExW(nullptr, g_storeRoot.c_str(), nullptr);

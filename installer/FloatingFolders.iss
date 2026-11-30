@@ -112,6 +112,7 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
+  Lang: String;
 begin
   Result := '';
   if WindhawkInstalled then
@@ -131,6 +132,10 @@ begin
   end;
   if not Exec(ExpandConstant('{tmp}\windhawk_setup.exe'), '/S', '', SW_SHOW, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) or not WindhawkInstalled then
     Result := CustomMessage('WindhawkFailed') + ' (' + IntToStr(ResultCode) + ')';
+  // Windhawk has no Hebrew translation and a silent install on a Hebrew
+  // system picks Arabic; use English instead.
+  if (Result = '') and RegQueryStringValue(HKLM64, 'SOFTWARE\Windhawk\Settings', 'Language', Lang) and (Lang = 'ar') and (GetUILanguage and $3FF = $0D) then
+    RegWriteStringValue(HKLM64, 'SOFTWARE\Windhawk\Settings', 'Language', 'en');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

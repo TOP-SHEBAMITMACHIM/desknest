@@ -54,7 +54,7 @@ jobs:
           & $env:CLANG @cargs
           if ($LASTEXITCODE) { throw "mod compile failed" }
 
-      - name: Compile the standalone test host
+      - name: Compile the standalone app
         shell: pwsh
         run: |
           $opts = ((Select-String -Path floating-folders.wh.cpp -Pattern '^// @compilerOptions\s+(.*)$').Matches[0].Groups[1].Value -split '\s+') | Where-Object { $_ }
@@ -62,11 +62,11 @@ jobs:
             '-std=c++23', '-O2', '-municode', '-mwindows', '-static',
             '-DUNICODE', '-D_UNICODE', '-DWINVER=0x0A00', '-D_WIN32_WINNT=0x0A00', '-D_WIN32_IE=0x0A00', '-DNTDDI_VERSION=0x0A000008',
             '-D__USE_MINGW_ANSI_STDIO=0', '-DWH_MOD', '-DWH_EDITING', '-include', 'windhawk_api.h', "-I$env:WH_INCLUDE",
-            '-target', 'x86_64-w64-mingw32', 'test/test_host.cpp', '-o', 'out/FloatingFoldersTest.exe',
+            '-target', 'x86_64-w64-mingw32', 'app/FloatingFolders.cpp', '-o', 'out/FloatingFolders.exe',
             '-Wall', '-Wno-unused-parameter', '-Wno-missing-field-initializers'
           ) + $opts
           & $env:CLANG @cargs
-          if ($LASTEXITCODE) { throw "test host compile failed" }
+          if ($LASTEXITCODE) { throw "app compile failed" }
 
       - name: Build the one-click installer (Inno Setup)
         shell: pwsh
@@ -76,6 +76,29 @@ jobs:
           $iscc = Get-ChildItem 'C:\Program Files (x86)\Inno Setup 6','C:\Program Files\Inno Setup 6' -Filter ISCC.exe -ErrorAction SilentlyContinue | Select-Object -First 1
           & $iscc.FullName /Qp "/DAppVersion=1.1.0" "/DBuildId=$env:GITHUB_RUN_NUMBER" "/DSrcDir=$PWD\out" "/O$PWD\out" installer\FloatingFolders.iss
           if ($LASTEXITCODE) { throw "installer build failed" }
+          & $iscc.FullName /Qp "/DAppVersion=1.2.0" "/DSrcDir=$PWD\out" "/O$PWD\out" installer\FloatingFoldersApp.iss
+          if ($LASTEXITCODE) { throw "app installer build failed" }
+
+      - name: Test the standalone app installer (silent, per-user)
+        shell: pwsh
+        run: |
+          $p = Start-Process out\FloatingFoldersAppSetup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=$PWDpp-install.log" -PassThru -Wait
+          "setup exit code: $($p.ExitCode)"
+          Start-Sleep 5
+          $exe = "$env:LOCALAPPDATA\Programs\Floating Folders\FloatingFolders.exe"
+          "exe installed: $(Test-Path $exe)"
+          "autostart: $((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').FloatingFolders)"
+          $proc = Get-Process FloatingFolders -ErrorAction SilentlyContinue
+          "running: $([bool]$proc)"
+          "settings.json: $(Test-Path "$env:LOCALAPPDATA\FloatingFolders\settings.json")"
+          "folders.json: $(Test-Path "$env:LOCALAPPDATA\FloatingFoldersolders.json")"
+          "New-menu type: $(Test-Path 'HKCU:\Software\Classes\.ffolder\ShellNew')"
+          if ($p.ExitCode -ne 0 -or -not (Test-Path $exe) -or -not $proc) { Get-Content app-install.log | Select-Object -Last 30; throw "app install failed" }
+          $u = Get-ChildItem "$env:LOCALAPPDATA\Programs\Floating Folders" -Filter 'unins*.exe' | Select-Object -First 1
+          Start-Process $u.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait
+          Start-Sleep 3
+          "after uninstall: exe=$(Test-Path $exe) running=$([bool](Get-Process FloatingFolders -ErrorAction SilentlyContinue)) autostart=$([bool](Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').FloatingFolders) newmenu=$(Test-Path 'HKCU:\Software\Classes\.ffolder')"
+          if (Get-Process FloatingFolders -ErrorAction SilentlyContinue) { throw "app still running after uninstall" }
 
       - name: Test the installer on this clean machine (silent)
         shell: pwsh
