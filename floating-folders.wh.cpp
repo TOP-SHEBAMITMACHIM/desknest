@@ -871,6 +871,7 @@ enum : UINT {
     WM_APP_TRAY,
     WM_APP_UPDATE_RESULT,
     WM_APP_MERGE,
+    WM_APP_UNMINIMIZE,
     WM_APP_EXIT_OVERLAY,
 };
 
@@ -2772,6 +2773,21 @@ static LRESULT CALLBACK TileWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
+        // "Show desktop" in newer Windows builds minimizes every window,
+        // ours included. A folder belongs on the desktop: never minimize.
+        case WM_SYSCOMMAND:
+            if ((wp & 0xFFF0) == SC_MINIMIZE) return 0;
+            break;
+        case WM_SIZE:
+            if (wp == SIZE_MINIMIZED) PostMessageW(hwnd, WM_APP_UNMINIMIZE, 0, 0);
+            break;
+        case WM_APP_UNMINIMIZE:
+            if (IsIconic(hwnd)) {
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                TileRefresh(f);
+                PlaceTilesAboveDesktop();
+            }
+            return 0;
         case WM_WINDOWPOSCHANGING: {
             // Stay pinned directly above the desktop: refuse z-order changes
             // that we didn't make ourselves (e.g. from a click).
