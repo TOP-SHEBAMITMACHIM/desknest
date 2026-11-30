@@ -82,7 +82,7 @@ jobs:
       - name: Test the standalone app installer (silent, per-user)
         shell: pwsh
         run: |
-          $p = Start-Process out\FloatingFoldersAppSetup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=$PWDpp-install.log" -PassThru -Wait
+          $p = Start-Process out\FloatingFoldersAppSetup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=$PWD\app-install.log" -PassThru -Wait
           "setup exit code: $($p.ExitCode)"
           Start-Sleep 5
           $exe = "$env:LOCALAPPDATA\Programs\Floating Folders\FloatingFolders.exe"
@@ -91,7 +91,7 @@ jobs:
           $proc = Get-Process FloatingFolders -ErrorAction SilentlyContinue
           "running: $([bool]$proc)"
           "settings.json: $(Test-Path "$env:LOCALAPPDATA\FloatingFolders\settings.json")"
-          "folders.json: $(Test-Path "$env:LOCALAPPDATA\FloatingFoldersolders.json")"
+          "folders.json: $(Test-Path "$env:LOCALAPPDATA\FloatingFolders\folders.json")"
           "New-menu type: $(Test-Path 'HKCU:\Software\Classes\.ffolder\ShellNew')"
           if ($p.ExitCode -ne 0 -or -not (Test-Path $exe) -or -not $proc) { Get-Content app-install.log | Select-Object -Last 30; throw "app install failed" }
           $u = Get-ChildItem "$env:LOCALAPPDATA\Programs\Floating Folders" -Filter 'unins*.exe' | Select-Object -First 1
