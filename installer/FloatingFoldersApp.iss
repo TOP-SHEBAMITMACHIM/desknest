@@ -5,7 +5,7 @@
 ; Build: ISCC /DAppVersion=1.2.0 /DSrcDir=..\out FloatingFoldersApp.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.2.0"
+  #define AppVersion "1.3.0"
 #endif
 #ifndef SrcDir
   #define SrcDir "..\out"
@@ -28,6 +28,7 @@ OutputBaseFilename=FloatingFoldersAppSetup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\assets\app.ico
 UninstallDisplayName=Floating Folders
 UninstallDisplayIcon={app}\FloatingFolders.exe
 CloseApplications=force

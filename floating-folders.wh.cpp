@@ -221,7 +221,7 @@ enum StrId {
     S_Duplicate, S_Delete, S_NewFolder, S_RunAdmin, S_OpenLocation, S_Remove,
     S_Properties, S_SortByName, S_Close, S_EmptyHint, S_DeleteConfirm,
     S_Missing, S_DefaultName, S_NewFolderName, S_CopySuffix, S_Images,
-    S_ExitTestHost, S_MoveToDesktop, S_DeleteItem, S_FolderTypeName, S_Settings, S_Count
+    S_ExitTestHost, S_MoveToDesktop, S_DeleteItem, S_FolderTypeName, S_Settings, S_ShowFolders, S_Count
 };
 
 static const wchar_t* const kStringsEn[S_Count] = {
@@ -234,7 +234,7 @@ static const wchar_t* const kStringsEn[S_Count] = {
     L"Delete the folder \"%ls\"?\n\nThe files inside it are moved back to the desktop.",
     L"\"%ls\" can't be found.\n\nRemove it from the folder?",
     L"Folder", L"New folder", L" - Copy", L"Images and icons", L"Exit Floating Folders",
-    L"Move to desktop", L"Delete", L"Floating folder", L"Settings\u2026",
+    L"Move to desktop", L"Delete", L"Floating folder", L"Settings\u2026", L"Show folders",
 };
 
 static const wchar_t* const kStringsHe[S_Count] = {
@@ -272,6 +272,7 @@ static const wchar_t* const kStringsHe[S_Count] = {
     L"מחק",
     L"תיקייה מרחפת",
     L"הגדרות\u2026",
+    L"הצג תיקיות",
 };
 
 // ---------------------------------------------------------------------------
@@ -781,6 +782,7 @@ enum : UINT {
     WM_APP_FILEOP,
     WM_APP_NEWFOLDER_AT,
     WM_APP_SHELLNOTIFY,
+    WM_APP_TRAY,
 };
 
 enum : UINT_PTR {
@@ -2523,8 +2525,10 @@ static void TileSetHover(FFolder* f, bool hover, bool grip) {
     TilePresent(f);
 }
 
+static bool g_userHidden = false;  // "Show folders" unchecked in the tray menu
+
 static bool ShouldShowTiles() {
-    if (!g_settings.enabled) return false;
+    if (!g_settings.enabled || g_userHidden) return false;
     if (g_settings.visibility == VisibilityMode::DesktopLayer) return true;
     return g_desktopActive;
 }
@@ -3598,7 +3602,7 @@ static void PanelBeginRename() {
 
 enum MenuId {
     CMD_OPEN = 1, CMD_RENAME, CMD_CHANGE_ICON, CMD_CHOOSE_IMAGE, CMD_RESET_ICON, CMD_SIZE_S, CMD_SIZE_M, CMD_SIZE_L, CMD_SIZE_XL, CMD_LOCK, CMD_ADD_FILES,
-    CMD_ADD_FOLDER, CMD_DUPLICATE, CMD_DELETE, CMD_NEW_FOLDER, CMD_RUNAS, CMD_LOCATION, CMD_REMOVE, CMD_PROPERTIES, CMD_SORT, CMD_CLOSE, CMD_EXIT_TEST, CMD_DELETE_ITEM, CMD_SETTINGS,
+    CMD_ADD_FOLDER, CMD_DUPLICATE, CMD_DELETE, CMD_NEW_FOLDER, CMD_RUNAS, CMD_LOCATION, CMD_REMOVE, CMD_PROPERTIES, CMD_SORT, CMD_CLOSE, CMD_EXIT_TEST, CMD_DELETE_ITEM, CMD_SETTINGS, CMD_TOGGLE_SHOW,
 };
 
 static UINT MenuFlags() {
@@ -3909,42 +3913,58 @@ static void SetTileSize(FFolder* f, int dip) {
     MarkDirty();
 }
 
-static void ShowTileMenu(FFolder* f, POINT pt) {
-    if (PanelFolder()) ClosePanel(false);
+// The folder's menu. Command ids are offset by `base` so several folders'
+// menus can live in one menu (the tray icon's).
+static HMENU BuildFolderMenu(FFolder* f, UINT base, bool withGlobal) {
     HMENU size = CreatePopupMenu();
     struct {
-        int id, dip;
+        UINT id;
+        int dip;
         StrId label;
-    } sizes[] = {{CMD_SIZE_S, 48, S_Small}, {CMD_SIZE_M, 64, S_Medium}, {CMD_SIZE_L, 88, S_Large}, {CMD_SIZE_XL, 120, S_XLarge}};
+    } sizes[] = {{base + CMD_SIZE_S, 48, S_Small}, {base + CMD_SIZE_M, 64, S_Medium}, {base + CMD_SIZE_L, 88, S_Large}, {base + CMD_SIZE_XL, 120, S_XLarge}};
     for (auto& s : sizes) AppendMenuW(size, MF_STRING | (f->tileSize == s.dip ? MF_CHECKED : 0) | (f->locked ? MF_GRAYED : 0), s.id, Str(s.label));
 
     HMENU m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING, CMD_OPEN, Str(S_Open));
-    SetMenuDefaultItem(m, CMD_OPEN, FALSE);
-    AppendMenuW(m, MF_STRING, CMD_RENAME, Str(S_Rename));
+    AppendMenuW(m, MF_STRING, base + CMD_OPEN, Str(S_Open));
+    SetMenuDefaultItem(m, base + CMD_OPEN, FALSE);
+    AppendMenuW(m, MF_STRING, base + CMD_RENAME, Str(S_Rename));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, CMD_ADD_FILES, Str(S_AddFiles));
-    AppendMenuW(m, MF_STRING, CMD_ADD_FOLDER, Str(S_AddFolder));
+    AppendMenuW(m, MF_STRING, base + CMD_ADD_FILES, Str(S_AddFiles));
+    AppendMenuW(m, MF_STRING, base + CMD_ADD_FOLDER, Str(S_AddFolder));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, CMD_CHANGE_ICON, Str(S_ChangeIcon));
-    AppendMenuW(m, MF_STRING, CMD_CHOOSE_IMAGE, Str(S_ChooseImage));
-    AppendMenuW(m, MF_STRING | (f->icon.empty() ? MF_GRAYED : 0), CMD_RESET_ICON, Str(S_ResetIcon));
+    AppendMenuW(m, MF_STRING, base + CMD_CHANGE_ICON, Str(S_ChangeIcon));
+    AppendMenuW(m, MF_STRING, base + CMD_CHOOSE_IMAGE, Str(S_ChooseImage));
+    AppendMenuW(m, MF_STRING | (f->icon.empty() ? MF_GRAYED : 0), base + CMD_RESET_ICON, Str(S_ResetIcon));
     AppendMenuW(m, MF_POPUP, (UINT_PTR)size, Str(S_Size));
-    AppendMenuW(m, MF_STRING | (f->locked ? MF_CHECKED : 0), CMD_LOCK, Str(S_Lock));
+    AppendMenuW(m, MF_STRING | (f->locked ? MF_CHECKED : 0), base + CMD_LOCK, Str(S_Lock));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, CMD_DUPLICATE, Str(S_Duplicate));
-    AppendMenuW(m, MF_STRING, CMD_DELETE, Str(S_Delete));
-    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, CMD_NEW_FOLDER, Str(S_NewFolder));
+    AppendMenuW(m, MF_STRING, base + CMD_DUPLICATE, Str(S_Duplicate));
+    AppendMenuW(m, MF_STRING, base + CMD_DELETE, Str(S_Delete));
+    if (withGlobal) {
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(m, MF_STRING, base + CMD_NEW_FOLDER, Str(S_NewFolder));
 #ifdef FF_STANDALONE
-    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, CMD_SETTINGS, Str(S_Settings));
-    AppendMenuW(m, MF_STRING, CMD_EXIT_TEST, Str(S_ExitTestHost));
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(m, MF_STRING, base + CMD_SETTINGS, Str(S_Settings));
+        AppendMenuW(m, MF_STRING, base + CMD_EXIT_TEST, Str(S_ExitTestHost));
 #endif
+    }
+    return m;
+}
+
+static void RunFolderCommand(int folderId, int cmd);
+
+static void ShowTileMenu(FFolder* f, POINT pt) {
+    if (PanelFolder()) ClosePanel(false);
     int folderId = f->id;
+    HMENU m = BuildFolderMenu(f, 0, true);
     int cmd = RunMenu(m, pt, g_controller);
-    DestroyMenu(m);  // also destroys the submenu
-    f = FindFolder(folderId);
+    DestroyMenu(m);  // also destroys the submenus
+    RunFolderCommand(folderId, cmd);
+}
+
+static void RunFolderCommand(int folderId, int cmd) {
+    FFolder* f = FindFolder(folderId);
     if (!f || g_quitting) return;
     HWND owner = g_controller;
     switch (cmd) {
@@ -4048,6 +4068,100 @@ static void ShowTileMenu(FFolder* f, POINT pt) {
     }
 }
 
+
+#ifdef FF_STANDALONE
+// ---------------------------------------------------------------------------
+// Notification-area (tray) icon: every folder's menu, plus new folder,
+// show/hide, settings and exit.
+// ---------------------------------------------------------------------------
+
+static NOTIFYICONDATAW g_nid;
+static HICON g_trayIcon;
+static UINT g_taskbarCreatedMsg;
+
+static void TrayAdd() {
+    if (!g_trayIcon) {
+        int cx = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem());
+        g_trayIcon = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, cx, cx, 0);
+    }
+    g_nid = {};
+    g_nid.cbSize = sizeof(g_nid);
+    g_nid.hWnd = g_controller;
+    g_nid.uID = 1;
+    g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    g_nid.uCallbackMessage = WM_APP_TRAY;
+    g_nid.hIcon = g_trayIcon ? g_trayIcon : LoadIconW(nullptr, IDI_APPLICATION);
+    wcscpy_s(g_nid.szTip, _countof(g_nid.szTip), g_settings.hebrew ? L"תיקיות מרחפות" : L"Floating Folders");
+    if (!Shell_NotifyIconW(NIM_ADD, &g_nid)) FFLOG(L"Tray icon couldn't be added (%u)", GetLastError());
+}
+
+static void TrayRemove() {
+    if (g_nid.hWnd) Shell_NotifyIconW(NIM_DELETE, &g_nid);
+    g_nid.hWnd = nullptr;
+    if (g_trayIcon) {
+        DestroyIcon(g_trayIcon);
+        g_trayIcon = nullptr;
+    }
+}
+
+static void ShowTrayMenu() {
+    ClosePanel(false);
+    POINT pt;
+    GetCursorPos(&pt);
+    HMENU m = CreatePopupMenu();
+    std::vector<int> ids;
+    for (size_t i = 0; i < g_folders.size() && i < 60; i++) {
+        FFolder* f = g_folders[i].get();
+        HMENU sub = BuildFolderMenu(f, (UINT)(1000 * (i + 1)), false);
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)sub, f->name.c_str());
+        ids.push_back(f->id);
+    }
+    if (!ids.empty()) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, CMD_NEW_FOLDER, Str(S_NewFolder));
+    AppendMenuW(m, MF_STRING | (g_userHidden ? 0 : MF_CHECKED), CMD_TOGGLE_SHOW, Str(S_ShowFolders));
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, CMD_SETTINGS, Str(S_Settings));
+    AppendMenuW(m, MF_STRING, CMD_EXIT_TEST, Str(S_ExitTestHost));
+    int cmd = RunMenu(m, pt, g_controller);
+    DestroyMenu(m);
+    if (g_quitting || !cmd) return;
+    if (cmd >= 1000) {
+        size_t index = (size_t)(cmd / 1000 - 1);
+        if (index < ids.size()) {
+            if (cmd % 1000 == CMD_OPEN || cmd % 1000 == CMD_RENAME) {
+                // The folder may be hidden or covered: bring the folders up first.
+                g_userHidden = false;
+                g_desktopActive = true;
+                UpdateVisibility(false);
+            }
+            RunFolderCommand(ids[index], cmd % 1000);
+        }
+        return;
+    }
+    switch (cmd) {
+        case CMD_NEW_FOLDER: {
+            g_userHidden = false;
+            POINT origin = {0, 0};
+            MONITORINFO mi = {sizeof(mi)};
+            GetMonitorInfoW(MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY), &mi);
+            POINT at = {(mi.rcWork.left + mi.rcWork.right) / 2, (mi.rcWork.top + mi.rcWork.bottom) / 3};
+            NewFolderWithRename(at);
+            break;
+        }
+        case CMD_TOGGLE_SHOW:
+            g_userHidden = !g_userHidden;
+            UpdateVisibility(true);
+            break;
+        case CMD_SETTINGS:
+            OpenSettingsFile();
+            break;
+        case CMD_EXIT_TEST:
+            PostMessageW(g_controller, WM_APP_QUIT, 0, 0);
+            break;
+    }
+}
+#endif
+
 // ---------------------------------------------------------------------------
 // Controller window, foreground tracking, lifecycle
 // ---------------------------------------------------------------------------
@@ -4134,6 +4248,9 @@ static void Shutdown() {
     KillTimer(g_controller, TIMER_QUIT_RETRY);
     StopDesktopWatch();
     g_pendingOps.clear();
+#ifdef FF_STANDALONE
+    TrayRemove();
+#endif
     DestroyRenameWindow();
     PanelDestroy();
     KillTimer(g_controller, TIMER_SAVE);
@@ -4153,6 +4270,13 @@ static void Shutdown() {
 }
 
 static LRESULT CALLBACK ControllerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+#ifdef FF_STANDALONE
+    if (g_taskbarCreatedMsg && msg == g_taskbarCreatedMsg) {
+        // Explorer restarted: the tray icon is gone, add it again.
+        TrayAdd();
+        return 0;
+    }
+#endif
     switch (msg) {
         case WM_TIMER:
             switch (wp) {
@@ -4212,6 +4336,17 @@ static LRESULT CALLBACK ControllerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         case WM_APP_SHELLNOTIFY:
             if (!g_quitting) OnShellNotify(wp, lp);
             return 0;
+#ifdef FF_STANDALONE
+        case WM_APP_TRAY:
+            switch (LOWORD(lp)) {
+                case WM_LBUTTONUP:
+                case WM_RBUTTONUP:
+                case WM_CONTEXTMENU:
+                    if (!g_quitting) ShowTrayMenu();
+                    break;
+            }
+            return 0;
+#endif
 #ifdef FF_STANDALONE
         case WM_COPYDATA: {
             // Test-only commands (standalone build): "import <id> <path>",
@@ -4372,6 +4507,11 @@ static DWORD WINAPI UiThreadProc(LPVOID) {
     ApplySettings(true);
     RegisterShellNew();
     StartDesktopWatch();
+#ifdef FF_STANDALONE
+    g_taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
+    ChangeWindowMessageFilterEx(g_controller, g_taskbarCreatedMsg, MSGFLT_ALLOW, nullptr);
+    TrayAdd();
+#endif
     if (firstRun && g_folders.empty()) {
         auto fp = NewFolderData(Str(S_DefaultName));
         DefaultPosition(fp.get(), 0);
