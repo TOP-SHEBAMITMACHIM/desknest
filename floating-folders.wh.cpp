@@ -1281,8 +1281,8 @@ static void Present(HWND hwnd, Surface& s, const RECT& rc, int alpha) {
 // ---------------------------------------------------------------------------
 
 static std::wstring DataDirectory() {
-    wchar_t buf[MAX_PATH * 2] = {};
 #ifndef FF_STANDALONE
+    wchar_t buf[MAX_PATH * 2] = {};
     if (Wh_GetModStoragePath(buf, _countof(buf)) && buf[0]) return buf;
 #endif
     PWSTR local = nullptr;
@@ -1513,7 +1513,7 @@ struct InternalDrag {
 };
 static InternalDrag g_drag;
 
-class DropSource : public IDropSource {
+class DropSource final : public IDropSource {
    public:
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (IsEqualIID(riid, kIID_IUnknown) || IsEqualIID(riid, kIID_IDropSource)) {
@@ -1543,7 +1543,7 @@ class DropSource : public IDropSource {
 
 enum class DropKind { Tile, Panel };
 
-class DropTarget : public IDropTarget {
+class DropTarget final : public IDropTarget {
    public:
     DropTarget(HWND hwnd, DropKind kind, int folderId) : hwnd_(hwnd), kind_(kind), folderId_(folderId) {}
 

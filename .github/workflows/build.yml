@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
@@ -73,7 +76,11 @@ jobs:
           Copy-Item README.md out/ -ErrorAction SilentlyContinue
           Get-ChildItem out | Select-Object Name, Length
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: floating-folders
-          path: out/
+      - name: Publish to the ci-latest release (artifact storage quota is full)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete ci-latest --yes --cleanup-tag 2>$null
+          $files = Get-ChildItem out | ForEach-Object { $_.FullName }
+          gh release create ci-latest @files --prerelease --title "CI build ($env:GITHUB_SHA)" --notes "Automatic build of $env:GITHUB_SHA" --target $env:GITHUB_SHA
