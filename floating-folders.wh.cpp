@@ -3411,6 +3411,7 @@ struct PanelState {
     POINT resizeOrigin = {};
     // Animation.
     bool animating = false;
+    DWORD openTick = 0;  // when it opened (a double click that opened it must not launch an item)
     bool closing = false;
     DWORD animStart = 0;
 };
@@ -3828,6 +3829,7 @@ static void OpenPanel(FFolder* f) {
     g_panel.hover = g_panel.selected = g_panel.dropIndex = -1;
     g_panel.hoverTitle = false;
     g_panel.mode = PanelState::Mode::None;
+    g_panel.openTick = GetTickCount();
     PanelComputeGeometry(f);
     CaptureBackdrop();  // before the panel is visible
     g_panel.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | (g_overlay ? WS_EX_TOPMOST : 0), kPanelClass, f->name.c_str(), WS_POPUP,
@@ -4130,6 +4132,13 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 return 0;
             }
             int item = PanelHitItem(x, y);
+            // The second click of the double click that opened the folder lands
+            // on whatever item is under the cursor: don't launch it.
+            if (GetTickCount() - g_panel.openTick < GetDoubleClickTime() + 150) {
+                g_panel.selected = item;
+                PanelRefresh();
+                return 0;
+            }
             if (msg == WM_LBUTTONDBLCLK && item >= 0 && !g_settings.launchItemSingleClick) {
                 LaunchPanelItem(item, nullptr);
                 return 0;
@@ -4895,14 +4904,20 @@ static void TrayBalloon(const std::wstring& text);
 static void OnUpdateResult(UpdateResult* r) {
     std::unique_ptr<UpdateResult> result(r);
     wchar_t msg[256];
+    // A check the user asked for answers in a message box: Windows often hides
+    // tray notifications (Focus, notifications off).
+    auto tell = [](const wchar_t* text, UINT icon) {
+        UINT rtl = g_settings.hebrew ? (MB_RTLREADING | MB_RIGHT) : 0;
+        MessageBoxW(nullptr, text, L"DeskNest", MB_OK | MB_SETFOREGROUND | MB_TOPMOST | icon | rtl);
+    };
     if (!result->ok) {
-        if (result->manual) TrayBalloon(Str(S_UpdateFailed));
+        if (result->manual) tell(Str(S_UpdateFailed), MB_ICONWARNING);
         return;
     }
     if (!result->newer) {
         if (result->manual) {
             swprintf(msg, _countof(msg), Str(S_UpToDate), FF_APP_VERSION);
-            TrayBalloon(msg);
+            tell(msg, MB_ICONINFORMATION);
         }
         return;
     }
