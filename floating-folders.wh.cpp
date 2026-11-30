@@ -1374,8 +1374,14 @@ static void DefaultPosition(FFolder* f, int index) {
     MONITORINFO mi = {sizeof(mi)};
     GetMonitorInfoW(mon, &mi);
     int dpi = MonitorDpi(mon);
-    f->x = mi.rcWork.right - Sc(160, dpi) - Sc(110, dpi) * (index % 4);
-    f->y = mi.rcWork.top + Sc(60, dpi) + Sc(130, dpi) * (index / 4 % 5);
+    // Desktop icons fill columns from the left (or the right on RTL systems),
+    // so start in the middle of the screen and step sideways from there.
+    int cx = (mi.rcWork.left + mi.rcWork.right) / 2;
+    int step = Sc(120, dpi);
+    int slot = index % 7;
+    int offset = (slot + 1) / 2 * step * (slot % 2 ? 1 : -1);
+    f->x = cx - Sc(50, dpi) + offset;
+    f->y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top) / 4 + Sc(140, dpi) * (index / 7 % 3);
 }
 
 // Returns false if the file exists but can't be parsed.
@@ -2148,9 +2154,18 @@ static LRESULT CALLBACK TileWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, 0};
                 TrackMouseEvent(&tme);
             }
+            if (f->mouse != MouseMode::None && !(wp & MK_LBUTTON)) {
+                // The button-up went elsewhere (e.g. a modal loop ate it):
+                // never keep dragging without the button held.
+                f->mouse = MouseMode::None;
+                if (GetCapture() == hwnd) ReleaseCapture();
+            }
             if (f->mouse == MouseMode::Pending && !f->locked) {
                 int dx = abs(x - f->downPt.x), dy = abs(y - f->downPt.y);
-                if (dx > GetSystemMetrics(SM_CXDRAG) || dy > GetSystemMetrics(SM_CYDRAG)) f->mouse = f->downOnGrip ? MouseMode::Resize : MouseMode::Move;
+                if (dx > GetSystemMetrics(SM_CXDRAG) || dy > GetSystemMetrics(SM_CYDRAG)) {
+                    f->mouse = f->downOnGrip ? MouseMode::Resize : MouseMode::Move;
+                    FFLOG(L"Tile %d: %ls", f->id, f->mouse == MouseMode::Resize ? L"resize" : L"move");
+                }
             }
             if (f->mouse == MouseMode::Move) {
                 POINT pt;
@@ -2252,7 +2267,8 @@ static LRESULT CALLBACK TileWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_CONTEXTMENU:
             return 0;
         case WM_MOUSEWHEEL:
-            if ((GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) && !f->locked) {
+            FFLOG(L"Tile wheel delta=%d keys=0x%x", GET_WHEEL_DELTA_WPARAM(wp), GET_KEYSTATE_WPARAM(wp));
+            if (((GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) || (GetKeyState(VK_CONTROL) & 0x8000)) && !f->locked) {
                 int delta = GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 8 : -8;
                 int bubbleLeft = f->rc.left + f->bubble.left, bubbleTop = f->rc.top + f->bubble.top;
                 f->tileSize = Clamp(f->tileSize + delta, 32, 256);
@@ -3104,6 +3120,10 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
             TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, 0};
             TrackMouseEvent(&tme);
+            if (g_panel.mode != PanelState::Mode::None && !(wp & MK_LBUTTON)) {
+                g_panel.mode = PanelState::Mode::None;
+                if (GetCapture() == hwnd) ReleaseCapture();
+            }
             if (g_panel.mode == PanelState::Mode::PendingItem) {
                 if (abs(x - g_panel.downPt.x) > GetSystemMetrics(SM_CXDRAG) || abs(y - g_panel.downPt.y) > GetSystemMetrics(SM_CYDRAG)) {
                     g_panel.mode = PanelState::Mode::None;
