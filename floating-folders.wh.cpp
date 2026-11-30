@@ -4127,6 +4127,37 @@ static LRESULT CALLBACK ControllerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         case WM_APP_SHELLNOTIFY:
             if (!g_quitting) OnShellNotify(wp, lp);
             return 0;
+#ifdef FF_STANDALONE
+        case WM_COPYDATA: {
+            // Test-only commands (standalone build): "import <id> <path>",
+            // "remove <id> <index>", "delete <id>", "dump".
+            auto* cds = (COPYDATASTRUCT*)lp;
+            std::wstring cmd((const wchar_t*)cds->lpData, cds->cbData / sizeof(wchar_t));
+            while (!cmd.empty() && !cmd.back()) cmd.pop_back();
+            FFLOG(L"TEST %ls", cmd.c_str());
+            int id = 0, n = 0;
+            wchar_t path[MAX_PATH * 2] = {};
+            if (swscanf(cmd.c_str(), L"import %d %[^\n]", &id, path) == 2) {
+                if (FindFolder(id)) {
+                    PendingOp op;
+                    op.folderId = id;
+                    op.items.push_back(OpItemFromPath(path, ChooseKind(path, 0)));
+                    RunPendingOp(op, hwnd);
+                }
+            } else if (swscanf(cmd.c_str(), L"remove %d %d", &id, &n) == 2) {
+                RemoveItem(FindFolder(id), n);
+            } else if (swscanf(cmd.c_str(), L"delete %d", &id) == 1) {
+                if (FFolder* f = FindFolder(id)) FFLOG(L"TEST delete -> %d", DeleteFolder(f));
+            } else if (cmd == L"cancel-rename") {
+                FinishRename(false);
+            }
+            for (auto& f : g_folders) {
+                FFLOG(L"TEST folder %d '%ls' dir=%ls items=%u", f->id, f->name.c_str(), FolderDir(f.get()).c_str(), (unsigned)f->items.size());
+                for (auto& it : f->items) FFLOG(L"TEST   %ls", it.path.c_str());
+            }
+            return TRUE;
+        }
+#endif
         case WM_APP_CHECKFG: {
             HWND fg = GetForegroundWindow();
             if (g_panel.hwnd && !IsOurWindow(fg)) ClosePanel(true);
