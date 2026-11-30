@@ -4332,7 +4332,8 @@ static void TrayAdd() {
     g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     g_nid.uCallbackMessage = WM_APP_TRAY;
     g_nid.hIcon = g_trayIcon ? g_trayIcon : LoadIconW(nullptr, IDI_APPLICATION);
-    wcscpy_s(g_nid.szTip, _countof(g_nid.szTip), g_settings.hebrew ? L"תיקיות מרחפות" : L"Floating Folders");
+    std::wstring tip = std::wstring(g_settings.hebrew ? L"תיקיות מרחפות" : L"Floating Folders") + L" " + FF_APP_VERSION;
+    wcsncpy_s(g_nid.szTip, _countof(g_nid.szTip), tip.c_str(), _TRUNCATE);
     if (!Shell_NotifyIconW(NIM_ADD, &g_nid)) FFLOG(L"Tray icon couldn't be added (%u)", GetLastError());
 }
 
