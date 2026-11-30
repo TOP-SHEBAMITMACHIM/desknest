@@ -694,7 +694,7 @@ struct Surface {
 
 enum class MouseMode { None, Pending, Move, Resize };
 
-struct Folder {
+struct FFolder {
     int id = 0;
     std::wstring name;
     int x = 0, y = 0;  // intended window position, physical virtual-screen pixels
@@ -726,18 +726,18 @@ struct Folder {
     bool suppressOpen = false;
 };
 
-static std::vector<std::unique_ptr<Folder>> g_folders;
+static std::vector<std::unique_ptr<FFolder>> g_folders;
 static int g_nextId = 1;
 static bool g_resetLatch = false;
 static std::wstring g_dataPath;
 
-static Folder* FindFolder(int id) {
+static FFolder* FindFolder(int id) {
     for (auto& f : g_folders)
         if (f->id == id) return f.get();
     return nullptr;
 }
 
-static Folder* FolderFromHwnd(HWND h) {
+static FFolder* FolderFromHwnd(HWND h) {
     for (auto& f : g_folders)
         if (f->hwnd == h) return f.get();
     return nullptr;
@@ -1132,7 +1132,7 @@ static Gdiplus::Bitmap* GetFolderStockIcon(int px) {
     return b;
 }
 
-static Gdiplus::Bitmap* GetCustomIcon(const Folder* f, int px) {
+static Gdiplus::Bitmap* GetCustomIcon(const FFolder* f, int px) {
     std::wstring key = L"custom|" + std::to_wstring(px) + L"|" + std::to_wstring(f->iconIndex) + L"|" + f->icon;
     bool found;
     Gdiplus::Bitmap* b = CacheLookup(key, &found);
@@ -1318,7 +1318,7 @@ static void SaveData() {
     j += buf;
     j += L"  \"folders\": [";
     for (size_t i = 0; i < g_folders.size(); i++) {
-        const Folder* f = g_folders[i].get();
+        const FFolder* f = g_folders[i].get();
         j += i ? L",\n    {" : L"\n    {";
         j += L"\"id\": " + std::to_wstring(f->id) + L", \"name\": ";
         JEscape(j, f->name);
@@ -1360,15 +1360,15 @@ static void SaveData() {
     FFLOG(L"Saved %u folders", (unsigned)g_folders.size());
 }
 
-static std::unique_ptr<Folder> NewFolderData(const std::wstring& name) {
-    auto f = std::make_unique<Folder>();
+static std::unique_ptr<FFolder> NewFolderData(const std::wstring& name) {
+    auto f = std::make_unique<FFolder>();
     f->id = g_nextId++;
     f->name = name;
     f->tileSize = g_settings.tileSize;
     return f;
 }
 
-static void DefaultPosition(Folder* f, int index) {
+static void DefaultPosition(FFolder* f, int index) {
     POINT origin = {0, 0};
     HMONITOR mon = MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO mi = {sizeof(mi)};
@@ -1402,7 +1402,7 @@ static bool LoadData() {
     if (folders && folders->t == JVal::Arr) {
         for (const JVal& jf : folders->a) {
             if (jf.t != JVal::Obj) continue;
-            auto f = std::make_unique<Folder>();
+            auto f = std::make_unique<FFolder>();
             f->id = jf.IntOr(L"id", 0);
             if (f->id <= 0 || FindFolder(f->id)) f->id = g_nextId;
             g_nextId = std::max(g_nextId, f->id + 1);
@@ -1465,7 +1465,7 @@ static std::vector<Item> ItemsFromArray(IShellItemArray* arr) {
     return result;
 }
 
-static int InsertItems(Folder* f, std::vector<Item> items, int index) {
+static int InsertItems(FFolder* f, std::vector<Item> items, int index) {
     if (index < 0 || index > (int)f->items.size()) index = (int)f->items.size();
     int added = 0;
     for (auto& it : items) {
@@ -1483,23 +1483,23 @@ static int InsertItems(Folder* f, std::vector<Item> items, int index) {
 // Forward declarations
 // ---------------------------------------------------------------------------
 
-static void TileLayout(Folder* f);
-static void TileRender(Folder* f);
-static void TilePresent(Folder* f);
-static void TileRefresh(Folder* f);
+static void TileLayout(FFolder* f);
+static void TileRender(FFolder* f);
+static void TilePresent(FFolder* f);
+static void TileRefresh(FFolder* f);
 static void UpdateVisibility(bool animate);
-static void OpenPanel(Folder* f);
+static void OpenPanel(FFolder* f);
 static void ClosePanel(bool animate);
-static bool PanelIsOpenFor(const Folder* f);
+static bool PanelIsOpenFor(const FFolder* f);
 static void PanelRefresh();
 static void PanelSetDropIndex(int index);
 static int PanelIndexFromScreenPoint(POINT pt, bool forInsert);
-static Folder* PanelFolder();
+static FFolder* PanelFolder();
 static HWND PanelHwnd();
-static void CreateFolderWindow(Folder* f);
-static void DestroyFolderWindow(Folder* f);
-static void BeginRename(Folder* f, const RECT& screenRect, int dpi);
-static void ShowTileMenu(Folder* f, POINT pt);
+static void CreateFolderWindow(FFolder* f);
+static void DestroyFolderWindow(FFolder* f);
+static void BeginRename(FFolder* f, const RECT& screenRect, int dpi);
+static void ShowTileMenu(FFolder* f, POINT pt);
 
 // ---------------------------------------------------------------------------
 // OLE drag and drop
@@ -1602,12 +1602,12 @@ class DropTarget : public IDropTarget {
         if (kind_ == DropKind::Panel) index = PanelIndexFromScreenPoint(p, true);
         Hover(p, false);
         if (!accept_) return S_OK;
-        Folder* target = FindFolder(folderId_);
+        FFolder* target = FindFolder(folderId_);
         if (!target) return S_OK;
 
         if (g_drag.active) {
             g_drag.handled = true;
-            Folder* source = FindFolder(g_drag.folderId);
+            FFolder* source = FindFolder(g_drag.folderId);
             if (!source) return S_OK;
             int srcIndex = -1;
             for (size_t i = 0; i < source->items.size(); i++)
@@ -1651,7 +1651,7 @@ class DropTarget : public IDropTarget {
     }
     void Hover(POINT screenPt, bool inside) {
         if (kind_ == DropKind::Tile) {
-            Folder* f = FindFolder(folderId_);
+            FFolder* f = FindFolder(folderId_);
             bool over = inside && accept_;
             if (f && f->dragOver != over) {
                 f->dragOver = over;
@@ -1713,7 +1713,7 @@ static void SetDragImage(IDataObject* data, Gdiplus::Bitmap* icon, int px) {
     helper->Release();
 }
 
-static void StartItemDrag(Folder* f, int index, int iconPx) {
+static void StartItemDrag(FFolder* f, int index, int iconPx) {
     if (index < 0 || index >= (int)f->items.size()) return;
     std::wstring path = f->items[index].path;
     IDataObject* data = nullptr;
@@ -1747,7 +1747,7 @@ static void StartItemDrag(Folder* f, int index, int iconPx) {
     g_drag = {};
 
     // `f` may be gone if the folder was deleted meanwhile; look it up again.
-    Folder* src = FindFolder(folderId);
+    FFolder* src = FindFolder(folderId);
     if (!g_quitting && src && !handled && effect != DROPEFFECT_NONE && g_settings.removeOnDragOut) {
         for (size_t i = 0; i < src->items.size(); i++) {
             if (src->items[i].path == path) {
@@ -1771,7 +1771,7 @@ static int MessageBoxRtl(HWND owner, const wchar_t* text, UINT type) {
     return MessageBoxW(owner, text, L"Floating Folders", type);
 }
 
-static bool AskRemoveMissing(Folder* f, const std::wstring& path, HWND owner) {
+static bool AskRemoveMissing(FFolder* f, const std::wstring& path, HWND owner) {
     std::wstring name;
     for (auto& it : f->items)
         if (it.path == path) name = it.name.empty() ? it.path : it.name;
@@ -1908,7 +1908,7 @@ struct TileMetrics {
     int margin, bubble, gap, labelW, labelH, fontPx, w, h;
 };
 
-static TileMetrics ComputeTileMetrics(const Folder* f, int dpi) {
+static TileMetrics ComputeTileMetrics(const FFolder* f, int dpi) {
     TileMetrics m;
     m.margin = Sc(g_settings.shadow ? 10 : 3, dpi);
     m.bubble = Sc(f->tileSize, dpi);
@@ -1921,7 +1921,7 @@ static TileMetrics ComputeTileMetrics(const Folder* f, int dpi) {
     return m;
 }
 
-static void TileLayout(Folder* f) {
+static void TileLayout(FFolder* f) {
     POINT probe = {f->x + 8, f->y + 8};
     HMONITOR mon = MonitorFromPoint(probe, MONITOR_DEFAULTTONEAREST);
     int dpi = MonitorDpi(mon);
@@ -1947,12 +1947,12 @@ static void TileLayout(Folder* f) {
     f->label = {lx, f->bubble.bottom + m.gap, lx + m.labelW, f->bubble.bottom + m.gap + m.labelH};
 }
 
-static RECT TileGripRect(const Folder* f) {
+static RECT TileGripRect(const FFolder* f) {
     int g = Sc(14, f->dpi);
     return {f->bubble.right - g, f->bubble.bottom - g, f->bubble.right + Sc(3, f->dpi), f->bubble.bottom + Sc(3, f->dpi)};
 }
 
-static void TileRender(Folder* f) {
+static void TileRender(FFolder* f) {
     int w = f->rc.right - f->rc.left, h = f->rc.bottom - f->rc.top;
     if (!f->surf.Ensure(w, h)) return;
     // Alpha 1 everywhere so the whole tile (including gaps between the letters
@@ -2045,18 +2045,18 @@ static void TileRender(Folder* f) {
     }
 }
 
-static void TilePresent(Folder* f) {
+static void TilePresent(FFolder* f) {
     if (f->hwnd && f->surf.dc) Present(f->hwnd, f->surf, f->rc, f->alpha);
 }
 
-static void TileRefresh(Folder* f) {
+static void TileRefresh(FFolder* f) {
     if (!f || !f->hwnd) return;
     TileLayout(f);
     TileRender(f);
     TilePresent(f);
 }
 
-static void TileSetHover(Folder* f, bool hover, bool grip) {
+static void TileSetHover(FFolder* f, bool hover, bool grip) {
     if (f->hover == hover && f->hoverGrip == grip) return;
     f->hover = hover;
     f->hoverGrip = grip;
@@ -2075,7 +2075,7 @@ static void UpdateVisibility(bool animate) {
     bool anim = animate && g_settings.animations && g_settings.animationMs > 0;
     bool needTimer = false;
     for (auto& fp : g_folders) {
-        Folder* f = fp.get();
+        FFolder* f = fp.get();
         if (!f->hwnd) continue;
         if (show) {
             f->alphaTarget = 255;
@@ -2106,7 +2106,7 @@ static void TileFadeStep() {
     int step = std::max(8, 255 * 15 / std::max(60, g_settings.animationMs));
     bool more = false;
     for (auto& fp : g_folders) {
-        Folder* f = fp.get();
+        FFolder* f = fp.get();
         if (!f->hwnd || f->alpha == f->alphaTarget) continue;
         if (f->alpha < f->alphaTarget)
             f->alpha = std::min(f->alphaTarget, f->alpha + step);
@@ -2127,7 +2127,7 @@ static bool PointInRect(const RECT& r, int x, int y) {
 }
 
 static LRESULT CALLBACK TileWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    Folder* f = FolderFromHwnd(hwnd);
+    FFolder* f = FolderFromHwnd(hwnd);
     if (!f) return DefWindowProcW(hwnd, msg, wp, lp);
     switch (msg) {
         case WM_MOUSEACTIVATE:
@@ -2268,7 +2268,7 @@ static LRESULT CALLBACK TileWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-static void CreateFolderWindow(Folder* f) {
+static void CreateFolderWindow(FFolder* f) {
     if (f->hwnd) return;
     TileLayout(f);
     f->hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kTileClass, f->name.c_str(), WS_POPUP, f->rc.left, f->rc.top,
@@ -2285,7 +2285,7 @@ static void CreateFolderWindow(Folder* f) {
     if (FAILED(RegisterDragDrop(f->hwnd, f->drop))) FFLOG(L"RegisterDragDrop failed");
 }
 
-static void DestroyFolderWindow(Folder* f) {
+static void DestroyFolderWindow(FFolder* f) {
     if (f->hwnd) {
         RevokeDragDrop(f->hwnd);
         DestroyWindow(f->hwnd);
@@ -2314,8 +2314,8 @@ static std::wstring UniqueName(const std::wstring& base) {
     return base;
 }
 
-static Folder* AddFolder(std::unique_ptr<Folder> fp) {
-    Folder* f = fp.get();
+static FFolder* AddFolder(std::unique_ptr<FFolder> fp) {
+    FFolder* f = fp.get();
     g_folders.push_back(std::move(fp));
     CreateFolderWindow(f);
     UpdateVisibility(true);
@@ -2323,7 +2323,7 @@ static Folder* AddFolder(std::unique_ptr<Folder> fp) {
     return f;
 }
 
-static Folder* CreateNewFolderAt(POINT screenPt, const std::wstring& name) {
+static FFolder* CreateNewFolderAt(POINT screenPt, const std::wstring& name) {
     auto fp = NewFolderData(UniqueName(name));
     HMONITOR mon = MonitorFromPoint(screenPt, MONITOR_DEFAULTTONEAREST);
     int dpi = MonitorDpi(mon);
@@ -2333,7 +2333,7 @@ static Folder* CreateNewFolderAt(POINT screenPt, const std::wstring& name) {
     return AddFolder(std::move(fp));
 }
 
-static void DeleteFolder(Folder* f) {
+static void DeleteFolder(FFolder* f) {
     if (PanelIsOpenFor(f)) ClosePanel(false);
     DestroyFolderWindow(f);
     for (size_t i = 0; i < g_folders.size(); i++) {
@@ -2394,7 +2394,7 @@ static void FinishRename(bool commit) {
         text.resize(len);
         while (!text.empty() && iswspace(text.back())) text.pop_back();
         while (!text.empty() && iswspace(text.front())) text.erase(text.begin());
-        Folder* f = FindFolder(g_rename.folderId);
+        FFolder* f = FindFolder(g_rename.folderId);
         if (f && !text.empty() && text != f->name) {
             f->name = text;
             SetWindowTextW(f->hwnd, text.c_str());
@@ -2444,7 +2444,7 @@ static LRESULT CALLBACK RenameEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     return CallWindowProcW(old, hwnd, msg, wp, lp);
 }
 
-static void BeginRename(Folder* f, const RECT& screenRect, int dpi) {
+static void BeginRename(FFolder* f, const RECT& screenRect, int dpi) {
     DestroyRenameWindow();
     g_rename = {};
     g_rename.folderId = f->id;
@@ -2512,11 +2512,11 @@ static HWND PanelHwnd() {
     return g_panel.hwnd;
 }
 
-static Folder* PanelFolder() {
+static FFolder* PanelFolder() {
     return g_panel.hwnd ? FindFolder(g_panel.folderId) : nullptr;
 }
 
-static bool PanelIsOpenFor(const Folder* f) {
+static bool PanelIsOpenFor(const FFolder* f) {
     return g_panel.hwnd && f && g_panel.folderId == f->id;
 }
 
@@ -2525,7 +2525,7 @@ static int PanelMargin(int dpi) {
 }
 
 static void PanelComputeLayout() {
-    Folder* f = PanelFolder();
+    FFolder* f = PanelFolder();
     if (!f) return;
     int dpi = g_panel.dpi;
     int vw = g_panel.visual.right - g_panel.visual.left, vh = g_panel.visual.bottom - g_panel.visual.top;
@@ -2572,7 +2572,7 @@ static bool PanelInContent(int x, int y) {
 
 // Item index under a client point (-1 if none).
 static int PanelHitItem(int x, int y) {
-    Folder* f = PanelFolder();
+    FFolder* f = PanelFolder();
     if (!f || !PanelInContent(x, y)) return -1;
     for (int i = 0; i < (int)f->items.size(); i++)
         if (PointInRect(PanelItemRect(i), x, y)) return i;
@@ -2581,7 +2581,7 @@ static int PanelHitItem(int x, int y) {
 
 // Insertion index for a drop at a client point.
 static int PanelInsertIndex(int x, int y) {
-    Folder* f = PanelFolder();
+    FFolder* f = PanelFolder();
     if (!f) return -1;
     int n = (int)f->items.size();
     if (n == 0) return 0;
@@ -2633,7 +2633,7 @@ static void CaptureBackdrop() {
 }
 
 static void PanelRenderContent() {
-    Folder* f = PanelFolder();
+    FFolder* f = PanelFolder();
     if (!f) return;
     PanelComputeLayout();
     int w = g_panel.rc.right - g_panel.rc.left, h = g_panel.rc.bottom - g_panel.rc.top;
@@ -2821,7 +2821,7 @@ static void PanelPresent() {
 
 static void PanelRefresh() {
     if (!g_panel.hwnd || g_panel.closing) return;
-    Folder* f = PanelFolder();
+    FFolder* f = PanelFolder();
     if (!f) return;
     if (g_panel.selected >= (int)f->items.size()) g_panel.selected = -1;
     if (g_panel.hover >= (int)f->items.size()) g_panel.hover = -1;
@@ -2867,7 +2867,7 @@ static void ClosePanel(bool animate) {
 }
 
 // Computes where the panel goes for folder `f`.
-static void PanelComputeGeometry(Folder* f) {
+static void PanelComputeGeometry(FFolder* f) {
     POINT c = {f->rc.left + (f->bubble.left + f->bubble.right) / 2, f->rc.top + (f->bubble.top + f->bubble.bottom) / 2};
     HMONITOR mon = MonitorFromPoint(c, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi = {sizeof(mi)};
@@ -2900,7 +2900,7 @@ static void PanelComputeGeometry(Folder* f) {
                           f->rc.top + f->bubble.bottom - g_panel.rc.top};
 }
 
-static void OpenPanel(Folder* f) {
+static void OpenPanel(FFolder* f) {
     if (g_quitting) return;
     if (g_panel.hwnd) PanelDestroy();
     g_panel.folderId = f->id;
@@ -2950,7 +2950,7 @@ static void PanelAnimStep() {
 }
 
 static void LaunchPanelItem(int index, const wchar_t* verb) {
-    Folder* f = PanelFolder();
+    FFolder* f = PanelFolder();
     if (!f || index < 0 || index >= (int)f->items.size()) return;
     std::wstring path = f->items[index].path;
     int folderId = f->id;
@@ -2962,7 +2962,7 @@ static void LaunchPanelItem(int index, const wchar_t* verb) {
     if (f) AskRemoveMissing(f, path, g_panel.hwnd);
 }
 
-static void RemoveItem(Folder* f, int index) {
+static void RemoveItem(FFolder* f, int index) {
     if (!f || index < 0 || index >= (int)f->items.size()) return;
     f->items.erase(f->items.begin() + index);
     MarkDirty();
@@ -2971,7 +2971,7 @@ static void RemoveItem(Folder* f, int index) {
 }
 
 static void PanelBeginRename() {
-    Folder* f = PanelFolder();
+    FFolder* f = PanelFolder();
     if (!f) return;
     RECT tr = PanelTitleRect();
     OffsetRect(&tr, g_panel.rc.left, g_panel.rc.top);
@@ -2995,7 +2995,7 @@ static int RunMenu(HMENU menu, POINT pt, HWND owner) {
     return cmd;
 }
 
-static void AddFolderItemsViaDialog(Folder* f, HWND owner, bool folders) {
+static void AddFolderItemsViaDialog(FFolder* f, HWND owner, bool folders) {
     int id = f->id;
     std::vector<Item> items = PickItems(owner, folders);
     f = FindFolder(id);
@@ -3005,7 +3005,7 @@ static void AddFolderItemsViaDialog(Folder* f, HWND owner, bool folders) {
     PanelRefresh();
 }
 
-static void SortItems(Folder* f) {
+static void SortItems(FFolder* f) {
     std::stable_sort(f->items.begin(), f->items.end(), [](const Item& a, const Item& b) {
         return CompareStringEx(LOCALE_NAME_USER_DEFAULT, LINGUISTIC_IGNORECASE | SORT_DIGITSASNUMBERS, a.name.c_str(), -1, b.name.c_str(), -1, nullptr, nullptr, 0) ==
                CSTR_LESS_THAN;
@@ -3016,7 +3016,7 @@ static void SortItems(Folder* f) {
 }
 
 static void ShowItemMenu(int index, POINT pt) {
-    Folder* f = PanelFolder();
+    FFolder* f = PanelFolder();
     if (!f || index < 0 || index >= (int)f->items.size()) return;
     std::wstring path = f->items[index].path;
     bool isFile = path.size() > 2 && (path[1] == L':' || (path[0] == L'\\' && path[1] == L'\\'));
@@ -3052,7 +3052,7 @@ static void ShowItemMenu(int index, POINT pt) {
 }
 
 static void ShowPanelMenu(POINT pt) {
-    Folder* f = PanelFolder();
+    FFolder* f = PanelFolder();
     if (!f) return;
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING, CMD_ADD_FILES, Str(S_AddFiles));
@@ -3086,7 +3086,7 @@ static void PanelEnsureVisible(int index) {
 
 static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (hwnd != g_panel.hwnd) return DefWindowProcW(hwnd, msg, wp, lp);
-    Folder* f = PanelFolder();
+    FFolder* f = PanelFolder();
     switch (msg) {
         case WM_ACTIVATE:
             if (LOWORD(wp) == WA_INACTIVE) {
@@ -3269,7 +3269,7 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
 // Tile context menu
 // ---------------------------------------------------------------------------
 
-static void SetTileSize(Folder* f, int dip) {
+static void SetTileSize(FFolder* f, int dip) {
     int bubbleLeft = f->rc.left + f->bubble.left, bubbleTop = f->rc.top + f->bubble.top;
     f->tileSize = dip;
     TileMetrics m = ComputeTileMetrics(f, f->dpi);
@@ -3279,7 +3279,7 @@ static void SetTileSize(Folder* f, int dip) {
     MarkDirty();
 }
 
-static void ShowTileMenu(Folder* f, POINT pt) {
+static void ShowTileMenu(FFolder* f, POINT pt) {
     if (PanelFolder()) ClosePanel(false);
     HMENU size = CreatePopupMenu();
     struct {
@@ -3393,7 +3393,7 @@ static void ShowTileMenu(Folder* f, POINT pt) {
         }
         case CMD_NEW_FOLDER: {
             POINT at = {f->rc.right + Sc(40, f->dpi), (f->rc.top + f->rc.bottom) / 2};
-            Folder* nf = CreateNewFolderAt(at, Str(S_NewFolderName));
+            FFolder* nf = CreateNewFolderAt(at, Str(S_NewFolderName));
             if (nf && nf->hwnd) {
                 RECT r = nf->label;
                 OffsetRect(&r, nf->rc.left, nf->rc.top);

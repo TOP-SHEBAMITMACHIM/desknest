@@ -45,7 +45,7 @@ jobs:
             '-DWH_WINDHAWK_VERSION=0x01070300',
             $env:WH_LIB, '-x', 'c++', $src, '-include', 'windhawk_api.h', "-I$env:WH_INCLUDE",
             '-target', 'x86_64-w64-mingw32', '-Wl,--export-all-symbols', '-o', 'out/floating-folders_1.0.0.dll',
-            '-Wall', '-Wextra', '-Wno-unused-parameter', '-Wno-missing-field-initializers', '-Wno-cast-function-type-mismatch'
+            '-ferror-limit=0', '-Wall', '-Wextra', '-Wno-unused-parameter', '-Wno-missing-field-initializers', '-Wno-cast-function-type-mismatch'
           ) + $opts
           New-Item -ItemType Directory -Force out | Out-Null
           & $env:CLANG @cargs
