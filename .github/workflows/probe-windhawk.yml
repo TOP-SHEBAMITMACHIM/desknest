@@ -1,0 +1,31 @@
+name: probe-windhawk-install
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Silent install Windhawk and install the mod with windhawk-cli
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest https://github.com/ramensoftware/windhawk/releases/latest/download/windhawk_setup_offline.exe -OutFile wh_setup.exe
+          $p = Start-Process .\wh_setup.exe -ArgumentList '/S' -PassThru -Wait
+          "installer exit: $($p.ExitCode)"
+          Get-ChildItem 'C:\Program Files\Windhawk' -ErrorAction SilentlyContinue | Select-Object Name
+          Get-ChildItem 'C:\Program Files\Windhawk','C:\ProgramData\Windhawk' -Recurse -Filter '*cli*' -ErrorAction SilentlyContinue | Select-Object FullName
+          Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -like '*Windhawk*' | Select-Object DisplayName, InstallLocation, UninstallString | Format-List
+          Get-ItemProperty 'HKLM:\SOFTWARE\Windhawk' -ErrorAction SilentlyContinue | Format-List
+          $cli = Get-ChildItem 'C:\Program Files\Windhawk' -Recurse -Filter 'windhawk-cli.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($cli) {
+            & $cli.FullName --help
+            & $cli.FullName mod --help
+            & $cli.FullName mod install --file floating-folders.wh.cpp
+            "install exit: $LASTEXITCODE"
+            & $cli.FullName mod list
+            Get-ChildItem 'C:\ProgramData\Windhawk' -Recurse -Depth 3 | Select-Object -First 60 FullName
+          }
+          Get-Process | Where-Object Name -like '*windhawk*' | Select-Object Name, Path
