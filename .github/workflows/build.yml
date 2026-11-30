@@ -1,0 +1,79 @@
+name: build
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the Windhawk toolchain (from the official offline installer)
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest https://github.com/ramensoftware/windhawk/releases/latest/download/windhawk_setup_offline.exe -OutFile wh_setup.exe
+          7z x wh_setup.exe -owh -y | Out-Null
+          # Unpack nested archives until clang++ shows up.
+          for ($i = 0; $i -lt 3 -and -not (Get-ChildItem wh -Recurse -Filter clang++.exe -ErrorAction SilentlyContinue); $i++) {
+            Get-ChildItem wh -Recurse -Include *.7z,*.zip | ForEach-Object { 7z x $_.FullName "-o$($_.FullName).d" -y | Out-Null }
+          }
+          $clang = Get-ChildItem wh -Recurse -Filter clang++.exe | Select-Object -First 1
+          $api = Get-ChildItem wh -Recurse -Filter windhawk_api.h | Select-Object -First 1
+          $lib = Get-ChildItem wh -Recurse -Filter windhawk.lib | Where-Object { $_.Directory.Name -eq '64' } | Select-Object -First 1
+          if (-not $clang -or -not $api -or -not $lib) {
+            Get-ChildItem wh -Recurse -Depth 4 | Select-Object -First 200 FullName
+            throw "Windhawk toolchain not found (clang=$clang api=$api lib=$lib)"
+          }
+          "CLANG=$($clang.FullName)" >> $env:GITHUB_ENV
+          "WH_INCLUDE=$($api.DirectoryName)" >> $env:GITHUB_ENV
+          "WH_LIB=$($lib.FullName)" >> $env:GITHUB_ENV
+          & $clang.FullName --version
+
+      - name: Compile the mod exactly like Windhawk does
+        shell: pwsh
+        run: |
+          $src = 'floating-folders.wh.cpp'
+          $opts = ((Select-String -Path $src -Pattern '^// @compilerOptions\s+(.*)$').Matches[0].Groups[1].Value -split '\s+') | Where-Object { $_ }
+          $cargs = @(
+            '-std=c++23', '-O2', '-ffp-exception-behavior=maytrap', '-mguard=cf-nochecks', '-shared', '-s',
+            '-DUNICODE', '-D_UNICODE', '-Wno-unneeded-internal-declaration', '-Wno-deprecated-declarations',
+            '-DWINVER=0x0A00', '-D_WIN32_WINNT=0x0A00', '-D_WIN32_IE=0x0A00', '-DNTDDI_VERSION=0x0A000008',
+            '-D__USE_MINGW_ANSI_STDIO=0', '-DWH_MOD', '-DWH_MOD_ID=L"floating-folders"', '-DWH_MOD_VERSION=L"1.0.0"',
+            '-DWH_WINDHAWK_VERSION=0x01070300',
+            $env:WH_LIB, '-x', 'c++', $src, '-include', 'windhawk_api.h', "-I$env:WH_INCLUDE",
+            '-target', 'x86_64-w64-mingw32', '-Wl,--export-all-symbols', '-o', 'out/floating-folders_1.0.0.dll',
+            '-Wall', '-Wextra', '-Wno-unused-parameter', '-Wno-missing-field-initializers', '-Wno-cast-function-type-mismatch'
+          ) + $opts
+          New-Item -ItemType Directory -Force out | Out-Null
+          & $env:CLANG @cargs
+          if ($LASTEXITCODE) { throw "mod compile failed" }
+
+      - name: Compile the standalone test host
+        shell: pwsh
+        run: |
+          $opts = ((Select-String -Path floating-folders.wh.cpp -Pattern '^// @compilerOptions\s+(.*)$').Matches[0].Groups[1].Value -split '\s+') | Where-Object { $_ }
+          $cargs = @(
+            '-std=c++23', '-O2', '-municode', '-mwindows', '-static',
+            '-DUNICODE', '-D_UNICODE', '-DWINVER=0x0A00', '-D_WIN32_WINNT=0x0A00', '-D_WIN32_IE=0x0A00', '-DNTDDI_VERSION=0x0A000008',
+            '-D__USE_MINGW_ANSI_STDIO=0', '-DWH_MOD', '-DWH_EDITING', '-include', 'windhawk_api.h', "-I$env:WH_INCLUDE",
+            '-target', 'x86_64-w64-mingw32', 'test/test_host.cpp', '-o', 'out/FloatingFoldersTest.exe',
+            '-Wall', '-Wno-unused-parameter', '-Wno-missing-field-initializers'
+          ) + $opts
+          & $env:CLANG @cargs
+          if ($LASTEXITCODE) { throw "test host compile failed" }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          Copy-Item floating-folders.wh.cpp out/floating-folders.wh.cpp
+          Copy-Item floating-folders.wh.cpp out/mod.wh.cpp
+          Copy-Item README.md out/ -ErrorAction SilentlyContinue
+          Get-ChildItem out | Select-Object Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: floating-folders
+          path: out/
