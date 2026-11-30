@@ -3132,26 +3132,7 @@ static void StopDesktopWatch() {
     g_shNotifyId = 0;
 }
 
-// Where the name box goes under a folder bubble (screen coordinates).
-static RECT TileRenameRect(const FFolder* f) {
-    RECT r = f->label;
-    OffsetRect(&r, f->rc.left, f->rc.top);
-    if (!g_settings.showLabels) r = {f->rc.left, f->rc.bottom, f->rc.right, f->rc.bottom + Sc(26, f->dpi)};
-    r.left = std::min(r.left, f->rc.left + f->bubble.left - Sc(30, f->dpi));
-    r.right = std::max(r.right, f->rc.left + f->bubble.right + Sc(30, f->dpi));
-    return r;
-}
-
-// Keeps an open name box under its folder while the folder moves.
-static void RenameFollowTile(const FFolder* f) {
-    if (!g_rename.edit || g_rename.done || !g_rename.onTile || g_rename.folderId != f->id) return;
-    RECT r = TileRenameRect(f);
-    RECT cur;
-    GetWindowRect(g_rename.edit, &cur);
-    int h = cur.bottom - cur.top;
-    int cy = (r.top + r.bottom) / 2;
-    SetWindowPos(g_rename.edit, nullptr, r.left, cy - h / 2, r.right - r.left, h, SWP_NOZORDER | SWP_NOACTIVATE);
-}
+static RECT TileRenameRect(const FFolder* f);
 
 static void NewFolderWithRename(POINT at) {
     g_desktopActive = true;
@@ -3199,6 +3180,28 @@ struct RenameState {
     bool onTile = false;  // under a folder bubble (follows it when it moves)
 };
 static RenameState g_rename;
+
+// Where the name box goes under a folder bubble (screen coordinates).
+static RECT TileRenameRect(const FFolder* f) {
+    RECT r = f->label;
+    OffsetRect(&r, f->rc.left, f->rc.top);
+    if (!g_settings.showLabels) r = {f->rc.left, f->rc.bottom, f->rc.right, f->rc.bottom + Sc(26, f->dpi)};
+    r.left = std::min(r.left, f->rc.left + f->bubble.left - Sc(30, f->dpi));
+    r.right = std::max(r.right, f->rc.left + f->bubble.right + Sc(30, f->dpi));
+    return r;
+}
+
+// Keeps an open name box under its folder while the folder moves.
+static void RenameFollowTile(const FFolder* f) {
+    if (!g_rename.edit || g_rename.done || !g_rename.onTile || g_rename.folderId != f->id) return;
+    RECT r = TileRenameRect(f);
+    RECT cur;
+    GetWindowRect(g_rename.edit, &cur);
+    int h = cur.bottom - cur.top;
+    int cy = (r.top + r.bottom) / 2;
+    SetWindowPos(g_rename.edit, nullptr, r.left, cy - h / 2, r.right - r.left, h, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 
 static void FinishRename(bool commit) {
     if (!g_rename.edit || g_rename.done) return;
