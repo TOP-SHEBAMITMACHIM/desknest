@@ -19,6 +19,17 @@
   &nbsp;·&nbsp; <a href="CHANGELOG.md">מה חדש</a>
 </p>
 
+<p align="center">
+  <img src="docs/screenshots/desktop.png" width="640" alt="תיקיות על שולחן העבודה"><br><br>
+  <img src="docs/screenshots/panel.png" width="640" alt="תיקייה פתוחה">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/settings.png" width="420" alt="הגדרות">
+  &nbsp;
+  <img src="docs/screenshots/about.png" width="230" alt="אודות">
+</p>
+
 ---
 
 ## מה זה עושה
