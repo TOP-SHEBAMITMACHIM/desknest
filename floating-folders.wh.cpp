@@ -2699,7 +2699,9 @@ static void TileSetHover(FFolder* f, bool hover, bool grip) {
 }
 
 static bool g_userHidden = false;
-static bool g_startWithNewFolder = false;  // DeskNest.exe --new-folder  // "Show folders" unchecked in the tray menu
+#ifdef FF_STANDALONE
+static bool g_startWithNewFolder = false;  // DeskNest.exe --new-folder
+#endif  // "Show folders" unchecked in the tray menu
 
 static bool ShouldShowTiles() {
     if (g_overlay) return true;

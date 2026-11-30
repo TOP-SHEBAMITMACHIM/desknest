@@ -1,10 +1,12 @@
 <div dir="rtl">
 
 <p align="center">
-  <img src="assets/icon.png" width="128" alt="Floating Folders">
+  <img src="assets/icon.png" width="128" alt="DeskNest">
 </p>
 
-<h1 align="center">תיקיות מרחפות · Floating Folders</h1>
+<h1 align="center">DeskNest</h1>
+
+<p align="center"><b>תיקיות מרחפות לשולחן העבודה של Windows</b></p>
 
 <p align="center">
 תיקיות בסגנון מסך הבית של Android, ישר על שולחן העבודה של Windows.<br>
@@ -12,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/latest/download/FloatingFoldersAppSetup.exe"><b>⬇️ הורדה: FloatingFoldersAppSetup.exe</b></a>
+  <a href="../../releases/latest/download/DeskNestSetup.exe"><b>⬇️ הורדה: DeskNestSetup.exe</b></a>
   &nbsp;·&nbsp; <a href="../../releases/latest">כל הקבצים של הגרסה האחרונה</a>
   &nbsp;·&nbsp; <a href="CHANGELOG.md">מה חדש</a>
 </p>
@@ -25,7 +27,7 @@
 - **מעוגנות לשולחן העבודה**: הן יושבות בשכבת שולחן העבודה, כמו הסמלים הרגילים. חלונות פתוחים מכסים אותן, ו-Win+D מראה אותן.
 - **חלונית בסגנון Android**: לחיצה כפולה פותחת חלונית עם רקע מטושטש, פינות מעוגלות, צל ואנימציית פתיחה מתוך הבועה.
 - **הקבצים עוברים באמת**: גרירת קובץ או קיצור דרך משולחן העבודה *מעבירה* אותו לתוך התיקייה, בלי ליצור עוד קיצור. גרירה החוצה מחזירה אותו.
-- **תפריט בלחיצה ימנית** על שולחן העבודה: ‎**חדש ▸ תיקייה מרחפת**‎.
+- **תפריט בלחיצה ימנית** על שולחן העבודה: **תיקייה מרחפת חדשה** (וגם ‎**חדש ▸ תיקייה מרחפת**‎).
 - **סמל במגש המערכת** (ליד השעון) עם כל התיקיות והפעולות שלהן.
 - **תיקייה מהמחשב:** תיקייה מרחפת שמציגה תיקייה אמיתית, למשל Downloads, עם הקבצים החדשים ראשונים.
 - **<kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd>**: כל התיקיות קופצות מעל החלונות, על רקע מעומעם.
@@ -38,7 +40,7 @@
 
 ## התקנה
 
-1. מורידים את **[`FloatingFoldersAppSetup.exe`](../../releases/latest/download/FloatingFoldersAppSetup.exe)**.
+1. מורידים את **[`DeskNestSetup.exe`](../../releases/latest/download/DeskNestSetup.exe)**.
 2. מפעילים אותו. זה הכול: אין שאלות ואין חלון הרשאות מנהל.
 3. התוכנה מתחילה לרוץ מיד, ומעכשיו עולה אוטומטית בכל הפעלה של Windows.
 
@@ -50,15 +52,16 @@
 
 אפשר גם לבדוק ידנית: הסמל במגש ← **בדוק עדכונים**. כדי לכבות את העדכונים האוטומטיים: `"autoUpdate": false` בהגדרות.
 
-**הסרה:** הגדרות Windows ← אפליקציות ← Floating Folders. ההסרה לא מוחקת את הקבצים שלך (ראו [איפה הקבצים נשמרים](#איפה-הקבצים-נשמרים)).
+**הסרה:** הגדרות Windows ← אפליקציות ← DeskNest. ההסרה לא מוחקת את הקבצים שלך (ראו [איפה הקבצים נשמרים](#איפה-הקבצים-נשמרים)).
 
 > Windows SmartScreen עלול להציג אזהרה כי הקובץ לא חתום דיגיטלית. לוחצים "מידע נוסף" ← "הפעל בכל זאת".
 
 ## שימוש
 
 ### יצירת תיקייה
-- לחיצה ימנית על שולחן העבודה ← **חדש ← תיקייה מרחפת**. התיקייה נוצרת במקום הסמן, ותיבת השם פתוחה.
-- או מהסמל במגש המערכת ← **תיקייה מרחפת חדשה**.
+- לחיצה ימנית על שולחן העבודה ← **תיקייה מרחפת חדשה**. התיקייה נוצרת במקום הסמן, עם תיבה לשם.
+  - ב-Windows 11 התפריט הקצר מראה רק פריטים של Windows עצמה, ולכן שם הפריט נמצא תחת **חדש ← תיקייה מרחפת**, או בראש התפריט המלא (**הצג אפשרויות נוספות**, או <kbd>Shift</kbd>+F10).
+- או מהסמל במגש ← **תיקייה מרחפת חדשה**.
 - בהפעלה הראשונה נוצרת תיקייה אחת לבד.
 
 ### הוספת פריטים
@@ -121,7 +124,11 @@
 
 ## הגדרות
 
-לחיצה ימנית על תיקייה (או על הסמל במגש) ← **הגדרות…** פותח חלון הגדרות עם תפריטים, מחוונים, בוחר צבעים ותיבות סימון. כל שינוי חל מיד. הכפתור "ערוך קובץ הגדרות" פותח את `settings.json` עצמו:
+לחיצה ימנית על תיקייה (או על הסמל במגש) ← **הגדרות…**. החלון פשוט:
+- **סגנון:** 7 כרטיסים עם תצוגה מקדימה: אוטומטי, כהה, בהיר, צבעוני, עיגולים צבעוניים, **עיגולים שקופים**, מינימלי.
+- **כללי:** שפה, מתי להציג, איך לפתוח תיקייה, גודל סמלים, קיצור מקלדת, ומתגים לשם מתחת לתיקייה, אנימציות, סגירה אחרי הפעלה, עדכונים אוטומטיים והפעלה עם Windows.
+
+כל שינוי חל מיד. "הגדרות מתקדמות…" פותח את `settings.json` עם כל האפשרויות:
 
 | הגדרה | ברירת מחדל | מה היא עושה |
 |---|---|---|
@@ -152,10 +159,10 @@
 
 | מה | איפה |
 |---|---|
-| הקבצים שבתוך התיקיות | `%USERPROFILE%\Floating Folders\<מספר>`: תיקייה רגילה לכל תיקייה מרחפת, אפשר לפתוח אותה בסייר |
+| הקבצים שבתוך התיקיות | `%USERPROFILE%\DeskNest\<מספר>`: תיקייה רגילה לכל תיקייה מרחפת, אפשר לפתוח אותה בסייר |
 | מיקומים, שמות, סדר, גדלים | `%LOCALAPPDATA%\FloatingFolders\folders.json` |
 | הגדרות | `%LOCALAPPDATA%\FloatingFolders\settings.json` |
-| התוכנה | `%LOCALAPPDATA%\Programs\Floating Folders\FloatingFolders.exe` |
+| התוכנה | `%LOCALAPPDATA%\Programs\DeskNest\DeskNest.exe` |
 
 הנתונים נשמרים חצי שנייה אחרי כל שינוי, בכתיבה בטוחה (קובץ זמני ואז החלפה). קובץ פגום לא נדרס: הוא נשמר בצד בשם `folders.json.corrupt-<תאריך>`.
 
@@ -172,7 +179,7 @@
 
 הכול נבנה אוטומטית ב-GitHub Actions בכל push ([`build.yml`](.github/workflows/build.yml)):
 1. מוריד את המהדר (llvm-mingw) מתוך המתקין הרשמי של Windhawk.
-2. מהדר את `floating-folders.wh.cpp` כמוד Windhawk ואת `app/FloatingFolders.cpp` כאפליקציה.
+2. מהדר את `floating-folders.wh.cpp` כמוד Windhawk ואת `app/FloatingFolders.cpp` כאפליקציה (`DeskNest.exe`).
 3. בונה את המתקינים עם Inno Setup.
 4. **מתקין, בודק ומסיר אותם על מחשב Windows נקי**: התקנה, הרצה, עלייה עם Windows, "חדש ▸", הסרה.
 5. מפרסם הכול ב-[ci-latest](../../releases/tag/ci-latest).
@@ -184,7 +191,7 @@ windres --include-dir assets -O coff -o app.res.o app/app.rc
 clang++ -std=c++23 -O2 -municode -mwindows -static app.res.o ^
   -DUNICODE -D_UNICODE -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00 -DNTDDI_VERSION=0x0A000008 ^
   -DWH_MOD -DWH_EDITING -include windhawk_api.h -I<Windhawk>\Compiler\include ^
-  app/FloatingFolders.cpp -o FloatingFolders.exe ^
+  app/FloatingFolders.cpp -o DeskNest.exe ^
   -lole32 -loleaut32 -luuid -lgdiplus -lshell32 -lshlwapi -lshcore -lgdi32 -luser32 -lmsimg32 -ladvapi32
 ```
 
