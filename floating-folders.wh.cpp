@@ -5898,7 +5898,7 @@ static void SavePng(Gdiplus::Bitmap* bmp, const std::wstring& path) {
 static void DrawSurface(Gdiplus::Graphics& g, Surface& s, int x, int y) {
     if (!s.bits) return;
     Gdiplus::Bitmap b(s.w, s.h, s.w * 4, PixelFormat32bppPARGB, (BYTE*)s.bits);
-    g.DrawImage(&b, x, y, s.w, s.h);
+    g.DrawImage(&b, (INT)x, (INT)y, (INT)s.w, (INT)s.h);
 }
 
 static void RenderScreenshots(const std::wstring& dir) {
@@ -5918,7 +5918,7 @@ static void RenderScreenshots(const std::wstring& dir) {
         for (auto& f : g_folders) {
             TileLayout(f.get());
             TileRender(f.get());
-            DrawSurface(g, f->surf, f->rc.left - ox, f->rc.top - oy);
+            DrawSurface(g, f->surf, (int)(f->rc.left - ox), (int)(f->rc.top - oy));
         }
     }
     SavePng(&desk, dir + L"\\desktop.png");
@@ -5949,7 +5949,7 @@ static void RenderScreenshots(const std::wstring& dir) {
         {
             Gdiplus::Graphics g(&open);
             g.DrawImage(&desk, 0, 0, W, H);
-            if (g_panel.content) g.DrawImage(g_panel.content.get(), g_panel.rc.left - ox, g_panel.rc.top - oy);
+            if (g_panel.content) g.DrawImage(g_panel.content.get(), (INT)(g_panel.rc.left - ox), (INT)(g_panel.rc.top - oy));
         }
         SavePng(&open, dir + L"\\panel.png");
     }
