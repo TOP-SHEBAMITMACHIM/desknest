@@ -64,7 +64,7 @@ jobs:
           if ($windres) {
             & $windres.FullName --include-dir assets -O coff -o out/app.res.o app/app.rc
           } else {
-            $rc = Get-ChildItem 'C:\Program Files (x86)\Windows Kitsin' -Recurse -Filter rc.exe | Where-Object FullName -match '\x64\' | Sort-Object FullName -Descending | Select-Object -First 1
+            $rc = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter rc.exe | Where-Object { $_.Directory.Name -eq 'x64' } | Sort-Object FullName -Descending | Select-Object -First 1
             "using $($rc.FullName)"
             & $rc.FullName /nologo /i assets /fo out/app.res.o app/app.rc
           }
