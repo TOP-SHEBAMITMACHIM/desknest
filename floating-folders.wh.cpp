@@ -6,7 +6,7 @@
 // @author          floating-folders
 // @include         explorer.exe
 // @architecture    x86-64
-// @compilerOptions -lole32 -loleaut32 -luuid -lgdiplus -lshell32 -lshlwapi -lshcore -lgdi32 -luser32 -lmsimg32 -ladvapi32 -lwinhttp -lbcrypt -lcomctl32 -lcomdlg32
+// @compilerOptions -lole32 -loleaut32 -luuid -lgdiplus -lshell32 -lshlwapi -lshcore -lgdi32 -luser32 -lmsimg32 -ladvapi32 -lwinhttp -lbcrypt -lcomctl32 -lcomdlg32 -ldwmapi
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
@@ -156,6 +156,7 @@ default install). It survives Explorer and Windows restarts.
 #include <commctrl.h>
 #ifdef FF_STANDALONE
 #include <winhttp.h>
+#include <dwmapi.h>
 #include <bcrypt.h>
 #endif
 
@@ -785,6 +786,7 @@ struct FFolder {
     std::wstring shape;       // "" = from settings, or rounded / circle / none
     bool hasColor = false;
     COLORREF color = 0;
+    bool panelAuto = true;  // panel height follows the content until resized
 
     // Runtime state.
     HWND hwnd = nullptr;
@@ -1497,6 +1499,7 @@ static void SaveData() {
         JEscape(j, f->icon);
         j += L", \"iconIndex\": " + std::to_wstring(f->iconIndex);
         j += L", \"locked\": " + std::wstring(f->locked ? L"true" : L"false");
+        j += L", \"panelAuto\": " + std::wstring(f->panelAuto ? L"true" : L"false");
         j += L", \"linkedPath\": ";
         JEscape(j, f->linkedPath);
         j += L", \"shape\": ";
@@ -1597,6 +1600,7 @@ static bool LoadData() {
             f->icon = jf.StrOr(L"icon", L"");
             f->iconIndex = jf.IntOr(L"iconIndex", 0);
             f->locked = jf.BoolOr(L"locked", false);
+            f->panelAuto = jf.BoolOr(L"panelAuto", true);
             f->linkedPath = jf.StrOr(L"linkedPath", L"");
             f->shape = jf.StrOr(L"shape", L"");
             f->hasColor = ParseColor(jf.StrOr(L"color", L""), &f->color);
@@ -1684,6 +1688,7 @@ static HWND PanelHwnd();
 static void CreateFolderWindow(FFolder* f);
 static void DestroyFolderWindow(FFolder* f);
 static void BeginRename(FFolder* f, const RECT& screenRect, int dpi);
+static void RenameFollowTile(const FFolder* f);
 static void ShowTileMenu(FFolder* f, POINT pt);
 
 // ---------------------------------------------------------------------------
@@ -2658,6 +2663,7 @@ static void TileRefresh(FFolder* f) {
     TileLayout(f);
     TileRender(f);
     TilePresent(f);
+    RenameFollowTile(f);
 }
 
 static void TileSetHover(FFolder* f, bool hover, bool grip) {
@@ -2782,6 +2788,7 @@ static LRESULT CALLBACK TileWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 f->rc = {f->x, f->y, f->x + w, f->y + h};
                 if (f->dpi != oldDpi || w != oldRc.right - oldRc.left) TileRender(f);
                 TilePresent(f);
+                RenameFollowTile(f);
                 // Over another folder's bubble? Then dropping merges into it.
                 int target = 0;
                 if (f->linkedPath.empty()) {
@@ -3125,18 +3132,32 @@ static void StopDesktopWatch() {
     g_shNotifyId = 0;
 }
 
+// Where the name box goes under a folder bubble (screen coordinates).
+static RECT TileRenameRect(const FFolder* f) {
+    RECT r = f->label;
+    OffsetRect(&r, f->rc.left, f->rc.top);
+    if (!g_settings.showLabels) r = {f->rc.left, f->rc.bottom, f->rc.right, f->rc.bottom + Sc(26, f->dpi)};
+    r.left = std::min(r.left, f->rc.left + f->bubble.left - Sc(30, f->dpi));
+    r.right = std::max(r.right, f->rc.left + f->bubble.right + Sc(30, f->dpi));
+    return r;
+}
+
+// Keeps an open name box under its folder while the folder moves.
+static void RenameFollowTile(const FFolder* f) {
+    if (!g_rename.edit || g_rename.done || !g_rename.onTile || g_rename.folderId != f->id) return;
+    RECT r = TileRenameRect(f);
+    RECT cur;
+    GetWindowRect(g_rename.edit, &cur);
+    int h = cur.bottom - cur.top;
+    int cy = (r.top + r.bottom) / 2;
+    SetWindowPos(g_rename.edit, nullptr, r.left, cy - h / 2, r.right - r.left, h, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 static void NewFolderWithRename(POINT at) {
     g_desktopActive = true;
     FFolder* nf = CreateNewFolderAt(at, Str(S_NewFolderName));
     UpdateVisibility(false);
-    if (nf && nf->hwnd) {
-        RECT r = nf->label;
-        OffsetRect(&r, nf->rc.left, nf->rc.top);
-        if (!g_settings.showLabels) r = {nf->rc.left, nf->rc.bottom, nf->rc.right, nf->rc.bottom + Sc(26, nf->dpi)};
-        r.left = std::min(r.left, nf->rc.left + nf->bubble.left - Sc(30, nf->dpi));
-        r.right = std::max(r.right, nf->rc.left + nf->bubble.right + Sc(30, nf->dpi));
-        BeginRename(nf, r, nf->dpi);
-    }
+    if (nf && nf->hwnd) BeginRename(nf, TileRenameRect(nf), nf->dpi);
 }
 
 static void OnShellNotify(WPARAM wp, LPARAM lp) {
@@ -3175,6 +3196,7 @@ struct RenameState {
     int folderId = 0;
     WNDPROC oldProc = nullptr;
     bool done = false;
+    bool onTile = false;  // under a folder bubble (follows it when it moves)
 };
 static RenameState g_rename;
 
@@ -3253,6 +3275,7 @@ static void BeginRename(FFolder* f, const RECT& screenRect, int dpi) {
     int h = Sc(26, dpi);
     int cy = (screenRect.top + screenRect.bottom) / 2;
     HWND owner = PanelIsOpenFor(f) ? PanelHwnd() : g_controller;
+    g_rename.onTile = !PanelIsOpenFor(f);
     g_rename.edit = CreateWindowExW(exStyle, L"EDIT", f->name.c_str(), WS_POPUP | WS_BORDER | ES_AUTOHSCROLL | ES_CENTER, screenRect.left, cy - h / 2,
                                     screenRect.right - screenRect.left, h, owner, nullptr, g_module, nullptr);
     if (!g_rename.edit) return;
@@ -3675,6 +3698,17 @@ static void PanelComputeGeometry(FFolder* f) {
     int maxH = (mi.rcWork.bottom - mi.rcWork.top) - edge * 2;
     int vw = std::min(Sc(f->panelW, dpi), maxW);
     int vh = std::min(Sc(f->panelH, dpi), maxH);
+    if (f->panelAuto) {
+        // Tall enough for every item and its name (same metrics as the layout).
+        int pad = Sc(14, dpi), gap = Sc(g_settings.iconSpacing, dpi), iconPx = Sc(g_settings.iconSize, dpi);
+        int cellW = std::max(iconPx + Sc(16, dpi), (int)(iconPx * 1.55f));
+        int cellH = Sc(8, dpi) + iconPx + Sc(6, dpi) + (int)std::ceil(Sc(12, dpi) * 1.36f * 2) + Sc(6, dpi);
+        int cols = std::max(1, (vw - pad * 2 + gap) / (cellW + gap));
+        int rows = std::max(1, ((int)f->items.size() + cols - 1) / cols);
+        int want = Sc(48, dpi) + rows * cellH + (rows - 1) * gap + pad * 2;
+        if (f->items.empty()) want = Sc(48, dpi) + Sc(120, dpi);
+        vh = Clamp(want, Sc(160, dpi), maxH * 4 / 5);
+    }
     // Below the bubble if it fits, otherwise above, otherwise centered on it.
     int bubbleTop = f->rc.top + f->bubble.top, bubbleBottom = f->rc.top + f->bubble.bottom;
     int vx = c.x - vw / 2;
@@ -3955,6 +3989,7 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 vh = Clamp(vh, Sc(160, dpi), g_panel.work.bottom - vy - Sc(4, dpi));
                 f->panelW = MulDiv(vw, 96, dpi);
                 f->panelH = MulDiv(vh, 96, dpi);
+                f->panelAuto = false;
                 g_panel.rc.right = g_panel.rc.left + vw + 2 * m;
                 g_panel.rc.bottom = g_panel.rc.top + vh + 2 * m;
                 g_panel.visual = {m, m, m + vw, m + vh};
@@ -4475,15 +4510,9 @@ static void RunFolderCommand(int folderId, int cmd) {
     if (RunLookCommand(f, cmd, owner)) return;
     switch (cmd) {
         case CMD_OPEN: OpenPanel(f); break;
-        case CMD_RENAME: {
-            RECT r = f->label;
-            if (!g_settings.showLabels) r = {f->bubble.left - Sc(20, f->dpi), f->bubble.bottom, f->bubble.right + Sc(20, f->dpi), f->bubble.bottom + Sc(26, f->dpi)};
-            OffsetRect(&r, f->rc.left, f->rc.top);
-            r.left = std::min(r.left, f->rc.left + f->bubble.left - Sc(30, f->dpi));
-            r.right = std::max(r.right, f->rc.left + f->bubble.right + Sc(30, f->dpi));
-            BeginRename(f, r, f->dpi);
+        case CMD_RENAME:
+            BeginRename(f, TileRenameRect(f), f->dpi);
             break;
-        }
         case CMD_ADD_FILES: AddFolderItemsViaDialog(f, owner, false); break;
         case CMD_ADD_FOLDER: AddFolderItemsViaDialog(f, owner, true); break;
         case CMD_CHANGE_ICON: {
@@ -4923,121 +4952,16 @@ static void ShowTrayMenu() {
 
 #ifdef FF_STANDALONE
 // ---------------------------------------------------------------------------
-// Settings window (standalone app). Every change is written to settings.json
-// and applied right away.
+// Settings window: a handful of styles to pick from, nothing else. Drawn with
+// GDI+ (cards with a live preview); a choice is saved and applied at once.
+// Everything else stays available in settings.json ("Advanced").
 // ---------------------------------------------------------------------------
 
 static void ApplySettings(bool initial);
 
 static const wchar_t kSettingsClass[] = L"FloatingFolders.Settings";
 static HWND g_settingsWnd;
-static HFONT g_settingsFont;
-static HFONT g_settingsBold;
 static DWORD g_settingsWriteTick;
-static HBRUSH g_swatchBrush[2];
-
-enum : int {
-    IDC_FIRST = 200,
-    IDC_THEME = 200, IDC_SHAPE, IDC_LANG, IDC_VIS, IDC_OPENWITH, IDC_LAUNCHWITH, IDC_HOTKEY,          // combos
-    IDC_OPACITY = 220, IDC_BLUR, IDC_CORNER, IDC_ICONSIZE, IDC_SPACING, IDC_TILESIZE, IDC_ANIMMS,     // sliders
-    IDC_SHADOW = 240, IDC_ANIM, IDC_LABELS, IDC_CLOSEAFTER, IDC_AUTOUPDATE, IDC_ENABLED,              // checkboxes
-    IDC_BGCOLOR = 260, IDC_TEXTCOLOR,                                                                    // swatches
-    IDC_DEFAULTS = 280, IDC_EDITFILE, IDC_OPENSTORE, IDC_CLOSEBTN,
-    IDC_VALUE_OFFSET = 100,  // slider value label = slider id + 100
-};
-
-struct ComboOption {
-    const wchar_t* value;
-    const wchar_t* en;
-    const wchar_t* he;
-};
-struct ComboDef {
-    int id;
-    const wchar_t* key;
-    const wchar_t* def;
-    const wchar_t* en;
-    const wchar_t* he;
-    std::vector<ComboOption> options;
-};
-struct SliderDef {
-    int id;
-    const wchar_t* key;
-    int def, lo, hi;
-    const wchar_t* en;
-    const wchar_t* he;
-};
-struct CheckDef {
-    int id;
-    const wchar_t* key;
-    bool def;
-    const wchar_t* en;
-    const wchar_t* he;
-};
-
-static const std::vector<ComboDef>& LookCombos() {
-    static const std::vector<ComboDef> v = {
-        {IDC_THEME, L"theme", L"auto", L"Theme", L"ערכת נושא",
-         {{L"auto", L"Automatic (follow Windows)", L"אוטומטי (לפי Windows)"},
-          {L"dark", L"Dark", L"כהה"},
-          {L"light", L"Light", L"בהיר"},
-          {L"glass", L"Colorful glass", L"זכוכית צבעונית"},
-          {L"custom", L"Custom colors", L"צבעים מותאמים"}}},
-        {IDC_SHAPE, L"appearance.bubbleShape", L"rounded", L"Folder shape", L"צורת התיקייה",
-         {{L"rounded", L"Rounded square", L"ריבוע מעוגל"}, {L"circle", L"Circle", L"עיגול"}, {L"none", L"No background", L"בלי רקע"}}},
-    };
-    return v;
-}
-
-static const std::vector<ComboDef>& BehaviorCombos() {
-    static const std::vector<ComboDef> v = {
-        {IDC_LANG, L"language", L"auto", L"Language", L"שפה", {{L"auto", L"Automatic", L"אוטומטי"}, {L"he", L"עברית", L"עברית"}, {L"en", L"English", L"English"}}},
-        {IDC_VIS, L"visibilityMode", L"desktopLayer", L"Show folders", L"מתי להציג",
-         {{L"desktopLayer", L"On the desktop, like icons", L"על שולחן העבודה, כמו סמלים"},
-          {L"desktopFocused", L"Only when the desktop is active", L"רק כששולחן העבודה פעיל"}}},
-        {IDC_OPENWITH, L"behavior.openFolderWith", L"doubleClick", L"Open a folder with", L"פתיחת תיקייה",
-         {{L"doubleClick", L"Double click", L"לחיצה כפולה"}, {L"singleClick", L"Single click", L"לחיצה אחת"}}},
-        {IDC_LAUNCHWITH, L"behavior.launchItemWith", L"doubleClick", L"Launch an item with", L"הפעלת פריט",
-         {{L"doubleClick", L"Double click", L"לחיצה כפולה"}, {L"singleClick", L"Single click", L"לחיצה אחת"}}},
-        {IDC_HOTKEY, L"hotkey", L"Win+Alt+F", L"Show all folders (hotkey)", L"קיצור להצגת כל התיקיות",
-         {{L"Win+Alt+F", L"Win+Alt+F", L"Win+Alt+F"},
-          {L"Ctrl+Alt+F", L"Ctrl+Alt+F", L"Ctrl+Alt+F"},
-          {L"Win+Shift+F", L"Win+Shift+F", L"Win+Shift+F"},
-          {L"Ctrl+Shift+Space", L"Ctrl+Shift+Space", L"Ctrl+Shift+Space"},
-          {L"", L"None", L"ללא"}}},
-    };
-    return v;
-}
-
-static const std::vector<SliderDef>& Sliders() {
-    static const std::vector<SliderDef> v = {
-        {IDC_OPACITY, L"appearance.opacity", 55, 0, 100, L"Opacity", L"אטימות"},
-        {IDC_BLUR, L"appearance.blurRadius", 24, 0, 80, L"Blur", L"טשטוש"},
-        {IDC_CORNER, L"appearance.cornerRadius", 22, 0, 64, L"Corner radius", L"רדיוס פינות"},
-        {IDC_ICONSIZE, L"appearance.iconSize", 48, 16, 128, L"Icon size", L"גודל סמלים"},
-        {IDC_SPACING, L"appearance.iconSpacing", 14, 0, 64, L"Icon spacing", L"מרווח בין סמלים"},
-        {IDC_TILESIZE, L"appearance.tileSize", 64, 32, 256, L"New folder size", L"גודל תיקייה חדשה"},
-        {IDC_ANIMMS, L"appearance.animationDuration", 180, 0, 1000, L"Animation (ms)", L"משך אנימציה (מ\"ש)"},
-    };
-    return v;
-}
-
-static const std::vector<CheckDef>& LookChecks() {
-    static const std::vector<CheckDef> v = {
-        {IDC_SHADOW, L"appearance.shadow", true, L"Shadows", L"צללים"},
-        {IDC_ANIM, L"appearance.animations", true, L"Animations", L"אנימציות"},
-        {IDC_LABELS, L"appearance.showLabels", true, L"Names under folders", L"שם מתחת לתיקייה"},
-    };
-    return v;
-}
-
-static const std::vector<CheckDef>& BehaviorChecks() {
-    static const std::vector<CheckDef> v = {
-        {IDC_ENABLED, L"enabled", true, L"Show the folders", L"הצג את התיקיות"},
-        {IDC_CLOSEAFTER, L"behavior.closeAfterLaunch", true, L"Close the folder after launching", L"סגור את התיקייה אחרי הפעלה"},
-        {IDC_AUTOUPDATE, L"autoUpdate", true, L"Update automatically", L"עדכון אוטומטי"},
-    };
-    return v;
-}
 
 static void SetSettingValue(const wchar_t* key, JVal v) {
     if (g_settingsFile.t != JVal::Obj) {
@@ -5057,20 +4981,6 @@ static JVal JStr(const std::wstring& s) {
     JVal v;
     v.t = JVal::Str;
     v.s = s;
-    return v;
-}
-
-static JVal JNum(int n) {
-    JVal v;
-    v.t = JVal::Num;
-    v.n = n;
-    return v;
-}
-
-static JVal JBool(bool b) {
-    JVal v;
-    v.t = JVal::Bool;
-    v.b = b;
     return v;
 }
 
@@ -5103,265 +5013,265 @@ static void WriteSettingsFile() {
     MoveFileExW(tmp.c_str(), g_settingsPath.c_str(), MOVEFILE_REPLACE_EXISTING);
 }
 
-static void ApplySettingsFromUi() {
-    WriteSettingsFile();
-    ApplySettings(false);
-    if (g_settingsWnd) {
-        InvalidateRect(GetDlgItem(g_settingsWnd, IDC_BGCOLOR), nullptr, TRUE);
-        InvalidateRect(GetDlgItem(g_settingsWnd, IDC_TEXTCOLOR), nullptr, TRUE);
+struct StyleDef {
+    const wchar_t* theme;
+    const wchar_t* shape;
+    const wchar_t* en;
+    const wchar_t* he;
+};
+
+static const StyleDef kStyles[] = {
+    {L"auto", L"rounded", L"Automatic", L"אוטומטי"},
+    {L"dark", L"rounded", L"Dark", L"כהה"},
+    {L"light", L"rounded", L"Light", L"בהיר"},
+    {L"glass", L"rounded", L"Colorful", L"צבעוני"},
+    {L"glass", L"circle", L"Colorful circles", L"עיגולים צבעוניים"},
+    {L"dark", L"none", L"Minimal", L"מינימלי"},
+};
+static const int kStyleCount = (int)(sizeof(kStyles) / sizeof(kStyles[0]));
+
+struct SettingsUiState {
+    int hover = -1;
+    bool hoverLink = false;
+    std::vector<RECT> cards;
+    RECT link = {};
+};
+static SettingsUiState g_sui;
+
+static int CurrentStyleIndex() {
+    for (int i = 0; i < kStyleCount; i++)
+        if (g_settings.theme == kStyles[i].theme && g_settings.bubbleShape == kStyles[i].shape) return i;
+    return -1;
+}
+
+static void SettingsLayout(HWND hwnd) {
+    int dpi = GetDpiForWindow(hwnd);
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    int pad = Sc(24, dpi), gap = Sc(14, dpi), top = Sc(84, dpi);
+    int cols = 3;
+    int cw = (rc.right - pad * 2 - gap * (cols - 1)) / cols;
+    int ch = Sc(158, dpi);
+    g_sui.cards.clear();
+    for (int i = 0; i < kStyleCount; i++) {
+        int c = i % cols, r = i / cols;
+        if (g_settings.hebrew) c = cols - 1 - c;  // right to left
+        int x = pad + c * (cw + gap), y = top + r * (ch + gap);
+        g_sui.cards.push_back({x, y, x + cw, y + ch});
+    }
+    int ly = top + 2 * (ch + gap) + Sc(6, dpi);
+    g_sui.link = {pad, ly, rc.right - pad, ly + Sc(28, dpi)};
+}
+
+// A small folder bubble the way a style draws it.
+static void DrawStyleBubble(Gdiplus::Graphics& g, const Gdiplus::RectF& b, const std::wstring& shape, COLORREF color, int alpha, int seed) {
+    Gdiplus::GraphicsPath path;
+    if (shape == L"circle")
+        path.AddEllipse(b);
+    else
+        AddRoundRect(path, b, b.Width * 0.3f);
+    if (shape != L"none") {
+        Gdiplus::SolidBrush fill(ColorA(color, alpha));
+        g.FillPath(&fill, &path);
+        Gdiplus::Pen border(Gdiplus::Color(70, 255, 255, 255), 1.0f);
+        g.DrawPath(&border, &path);
+    }
+    static const COLORREF tiles[] = {RGB(255, 107, 107), RGB(255, 194, 75), RGB(46, 211, 183), RGB(79, 195, 247)};
+    float inset = b.Width * (shape == L"none" ? 0.08f : 0.22f), gap = b.Width * 0.08f;
+    float cell = (b.Width - inset * 2 - gap) / 2;
+    for (int i = 0; i < 4; i++) {
+        Gdiplus::RectF t(b.X + inset + (i % 2) * (cell + gap), b.Y + inset + (i / 2) * (cell + gap), cell, cell);
+        Gdiplus::GraphicsPath tp;
+        AddRoundRect(tp, t, cell * 0.28f);
+        Gdiplus::SolidBrush tb(ColorA(tiles[(i + seed) % 4], 255));
+        g.FillPath(&tb, &tp);
     }
 }
 
-static void CreateSettingsControls(HWND hwnd);
+static void PaintSettings(HWND hwnd, HDC hdc) {
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    int dpi = GetDpiForWindow(hwnd);
+    bool dark = !WindowsUsesLightTheme();
+    COLORREF bg = dark ? RGB(32, 32, 32) : RGB(243, 243, 243);
+    COLORREF cardBg = dark ? RGB(43, 43, 43) : RGB(255, 255, 255);
+    COLORREF text = dark ? RGB(255, 255, 255) : RGB(26, 26, 26);
+    COLORREF sub = dark ? RGB(180, 180, 180) : RGB(96, 96, 96);
+    DWORD accentArgb = 0;
+    BOOL opaque = FALSE;
+    COLORREF accent = SUCCEEDED(DwmGetColorizationColor(&accentArgb, &opaque)) ? RGB((accentArgb >> 16) & 0xFF, (accentArgb >> 8) & 0xFF, accentArgb & 0xFF)
+                                                                               : RGB(0, 120, 212);
+
+    Surface s;
+    if (!s.Ensure(rc.right, rc.bottom)) return;
+    {
+        Gdiplus::Bitmap canvas(rc.right, rc.bottom, rc.right * 4, PixelFormat32bppPARGB, (BYTE*)s.bits);
+        Gdiplus::Graphics g(&canvas);
+        SetupGraphics(g);
+        g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+        g.Clear(ColorA(bg, 255));
+        float pad = Scf(24, dpi);
+
+        TextOpts title;
+        title.px = Scf(22, dpi);
+        title.bold = true;
+        title.lines = 1;
+        title.center = false;
+        Gdiplus::RectF tr(pad, Scf(18, dpi), rc.right - pad * 2, Scf(32, dpi));
+        DrawText2(g, Tr(L"Style", L"סגנון"), tr, text, 255, title);
+        TextOpts subt;
+        subt.px = Scf(13, dpi);
+        subt.lines = 1;
+        subt.center = false;
+        Gdiplus::RectF sr(pad, Scf(50, dpi), rc.right - pad * 2, Scf(22, dpi));
+        DrawText2(g, Tr(L"Pick how your floating folders look.", L"בחר איך התיקיות המרחפות ייראו."), sr, sub, 255, subt);
+
+        int current = CurrentStyleIndex();
+        for (int i = 0; i < kStyleCount; i++) {
+            const RECT& r = g_sui.cards[i];
+            Gdiplus::RectF card((float)r.left, (float)r.top, (float)(r.right - r.left), (float)(r.bottom - r.top));
+            float radius = Scf(10, dpi);
+            Gdiplus::GraphicsPath cp;
+            AddRoundRect(cp, card, radius);
+            Gdiplus::SolidBrush cb(ColorA(cardBg, 255));
+            g.FillPath(&cb, &cp);
+            if (i == g_sui.hover && i != current) {
+                Gdiplus::SolidBrush hb(dark ? Gdiplus::Color(14, 255, 255, 255) : Gdiplus::Color(10, 0, 0, 0));
+                g.FillPath(&hb, &cp);
+            }
+            Gdiplus::Pen outline(i == current ? ColorA(accent, 255) : (dark ? Gdiplus::Color(40, 255, 255, 255) : Gdiplus::Color(28, 0, 0, 0)),
+                                 i == current ? Scf(2.5f, dpi) : Scf(1, dpi));
+            g.DrawPath(&outline, &cp);
+
+            // Preview: a little wallpaper with two folder bubbles.
+            float pp = Scf(10, dpi);
+            Gdiplus::RectF prev(card.X + pp, card.Y + pp, card.Width - pp * 2, card.Height - Scf(44, dpi));
+            Gdiplus::GraphicsPath pv;
+            AddRoundRect(pv, prev, Scf(7, dpi));
+            Gdiplus::LinearGradientBrush wall(Gdiplus::PointF(prev.X, prev.Y), Gdiplus::PointF(prev.X + prev.Width, prev.Y + prev.Height),
+                                              Gdiplus::Color(255, 58, 123, 213), Gdiplus::Color(255, 127, 83, 172));
+            g.FillPath(&wall, &pv);
+            const StyleDef& st = kStyles[i];
+            float bs = std::min(prev.Height * 0.62f, prev.Width * 0.3f);
+            float cy = prev.Y + (prev.Height - bs) / 2;
+            Gdiplus::RectF b1(prev.X + prev.Width / 2 - bs - Scf(8, dpi), cy, bs, bs), b2(prev.X + prev.Width / 2 + Scf(8, dpi), cy, bs, bs);
+            std::wstring theme = st.theme;
+            COLORREF c1 = RGB(0x20, 0x24, 0x28), c2 = c1;
+            int alpha = 170;
+            if (theme == L"light") c1 = c2 = RGB(0xF3, 0xF4, 0xF7), alpha = 200;
+            if (theme == L"auto") c2 = RGB(0xF3, 0xF4, 0xF7);
+            if (theme == L"glass") c1 = kPalette[0], c2 = kPalette[5], alpha = 200;
+            DrawStyleBubble(g, b1, st.shape, c1, alpha, 0);
+            DrawStyleBubble(g, b2, st.shape, c2, alpha, 2);
+
+            TextOpts name;
+            name.px = Scf(14, dpi);
+            name.lines = 1;
+            Gdiplus::RectF nr(card.X, card.Y + card.Height - Scf(38, dpi), card.Width, Scf(30, dpi));
+            DrawText2(g, Tr(st.en, st.he), nr, text, 255, name);
+            if (i == current) {  // check mark badge
+                float d = Scf(20, dpi);
+                Gdiplus::RectF badge(g_settings.hebrew ? card.X + Scf(8, dpi) : card.X + card.Width - d - Scf(8, dpi), card.Y + card.Height - d - Scf(9, dpi), d, d);
+                Gdiplus::SolidBrush ab(ColorA(accent, 255));
+                g.FillEllipse(&ab, badge);
+                Gdiplus::Pen ck(Gdiplus::Color(255, 255, 255, 255), Scf(2, dpi));
+                ck.SetStartCap(Gdiplus::LineCapRound);
+                ck.SetEndCap(Gdiplus::LineCapRound);
+                Gdiplus::PointF pts[] = {{badge.X + d * 0.28f, badge.Y + d * 0.52f}, {badge.X + d * 0.44f, badge.Y + d * 0.68f}, {badge.X + d * 0.74f, badge.Y + d * 0.34f}};
+                g.DrawLines(&ck, pts, 3);
+            }
+        }
+
+        TextOpts lo;
+        lo.px = Scf(13, dpi);
+        lo.lines = 1;
+        lo.center = false;
+        Gdiplus::RectF lr((float)g_sui.link.left, (float)g_sui.link.top, (float)(g_sui.link.right - g_sui.link.left), (float)(g_sui.link.bottom - g_sui.link.top));
+        DrawText2(g, Tr(L"Advanced settings…", L"הגדרות מתקדמות…"), lr, g_sui.hoverLink ? accent : sub, 255, lo);
+    }
+    BitBlt(hdc, 0, 0, rc.right, rc.bottom, s.dc, 0, 0, SRCCOPY);
+    s.Destroy();
+}
+
+static int SettingsHitCard(int x, int y) {
+    for (int i = 0; i < (int)g_sui.cards.size(); i++)
+        if (PointInRect(g_sui.cards[i], x, y)) return i;
+    return -1;
+}
 
 static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_CREATE:
-            CreateSettingsControls(hwnd);
-            return 0;
-        case WM_HSCROLL: {
-            HWND bar = (HWND)lp;
-            int id = GetDlgCtrlID(bar);
-            for (auto& sd : Sliders()) {
-                if (sd.id != id) continue;
-                int pos = (int)SendMessageW(bar, TBM_GETPOS, 0, 0);
-                SetDlgItemInt(hwnd, id + IDC_VALUE_OFFSET, pos, FALSE);
-                SetSettingValue(sd.key, JNum(pos));
-                SetTimer(hwnd, 1, 250, nullptr);  // apply once the slider settles
+        case WM_SIZE:
+        case WM_DPICHANGED:
+            if (msg == WM_DPICHANGED) {
+                RECT* r = (RECT*)lp;
+                SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
             }
+            SettingsLayout(hwnd);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            PaintSettings(hwnd, hdc);
+            EndPaint(hwnd, &ps);
             return 0;
         }
-        case WM_TIMER:
-            if (wp == 1) {
-                KillTimer(hwnd, 1);
-                ApplySettingsFromUi();
+        case WM_MOUSEMOVE: {
+            int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+            int hover = SettingsHitCard(x, y);
+            bool link = PointInRect(g_sui.link, x, y) && x < g_sui.link.left + Sc(220, GetDpiForWindow(hwnd));
+            if (g_settings.hebrew) link = PointInRect(g_sui.link, x, y) && x > g_sui.link.right - Sc(220, GetDpiForWindow(hwnd));
+            if (hover != g_sui.hover || link != g_sui.hoverLink) {
+                g_sui.hover = hover;
+                g_sui.hoverLink = link;
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
+            TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, 0};
+            TrackMouseEvent(&tme);
+            SetCursor(LoadCursorW(nullptr, (hover >= 0 || link) ? IDC_HAND : IDC_ARROW));
             return 0;
-        case WM_COMMAND: {
-            int id = LOWORD(wp), code = HIWORD(wp);
-            if (id == IDCANCEL || id == IDC_CLOSEBTN) {
-                DestroyWindow(hwnd);
-                return 0;
-            }
-            if (code == CBN_SELCHANGE) {
-                for (const auto* list : {&LookCombos(), &BehaviorCombos()}) {
-                    for (auto& cd : *list) {
-                        if (cd.id != id) continue;
-                        int sel = (int)SendDlgItemMessageW(hwnd, id, CB_GETCURSEL, 0, 0);
-                        if (sel < 0 || sel >= (int)cd.options.size()) return 0;
-                        SetSettingValue(cd.key, JStr(cd.options[sel].value));
-                        ApplySettingsFromUi();
-                        if (id == IDC_LANG) {
-                            // Rebuild the window in the new language/direction.
-                            RECT rc;
-                            GetWindowRect(hwnd, &rc);
-                            DestroyWindow(hwnd);
-                            OpenSettingsUi();
-                            if (g_settingsWnd) SetWindowPos(g_settingsWnd, nullptr, rc.left, rc.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
-                        }
-                        return 0;
-                    }
-                }
-            }
-            if (code == BN_CLICKED) {
-                for (const auto* list : {&LookChecks(), &BehaviorChecks()}) {
-                    for (auto& ck : *list) {
-                        if (ck.id != id) continue;
-                        SetSettingValue(ck.key, JBool(IsDlgButtonChecked(hwnd, id) == BST_CHECKED));
-                        ApplySettingsFromUi();
-                        return 0;
-                    }
-                }
-                if (id == IDC_DEFAULTS) {
-                    JVal v;
-                    if (JParser(FromUtf8(kDefaultSettings)).Parse(&v)) g_settingsFile = std::move(v);
-                    ApplySettingsFromUi();
-                    RECT rc;
-                    GetWindowRect(hwnd, &rc);
-                    DestroyWindow(hwnd);
-                    OpenSettingsUi();
-                    if (g_settingsWnd) SetWindowPos(g_settingsWnd, nullptr, rc.left, rc.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
-                    return 0;
-                }
-                if (id == IDC_EDITFILE) {
-                    WriteSettingsFile();
-                    OpenSettingsFile();
-                    return 0;
-                }
-                if (id == IDC_OPENSTORE) {
-                    SHCreateDirectoryExW(nullptr, g_storeRoot.c_str(), nullptr);
-                    ShellExecuteW(hwnd, L"open", g_storeRoot.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-                    return 0;
-                }
-            }
-            if (code == STN_CLICKED && (id == IDC_BGCOLOR || id == IDC_TEXTCOLOR)) {
-                static COLORREF custom[16];
-                CHOOSECOLORW cc = {sizeof(cc)};
-                cc.hwndOwner = hwnd;
-                cc.rgbResult = id == IDC_BGCOLOR ? g_settings.bgColor : g_settings.textColor;
-                cc.lpCustColors = custom;
-                cc.Flags = CC_RGBINIT | CC_FULLOPEN;
-                BOOL ok;
-                {
-                    ModalScope modal;
-                    ok = ChooseColorW(&cc);
-                }
-                if (ok) {
-                    wchar_t hex[16];
-                    swprintf(hex, 16, L"#%02X%02X%02X", GetRValue(cc.rgbResult), GetGValue(cc.rgbResult), GetBValue(cc.rgbResult));
-                    // Picking a colour means custom colours: keep the current
-                    // ones and switch the theme to "custom".
-                    wchar_t other[16];
-                    COLORREF o = id == IDC_BGCOLOR ? g_settings.textColor : g_settings.bgColor;
-                    swprintf(other, 16, L"#%02X%02X%02X", GetRValue(o), GetGValue(o), GetBValue(o));
-                    SetSettingValue(id == IDC_BGCOLOR ? L"appearance.backgroundColor" : L"appearance.textColor", JStr(hex));
-                    SetSettingValue(id == IDC_BGCOLOR ? L"appearance.textColor" : L"appearance.backgroundColor", JStr(other));
-                    SetSettingValue(L"appearance.opacity", JNum(g_settings.opacity));
-                    SetSettingValue(L"theme", JStr(L"custom"));
-                    SendDlgItemMessageW(hwnd, IDC_THEME, CB_SETCURSEL, 4, 0);
-                    SendDlgItemMessageW(hwnd, IDC_OPACITY, TBM_SETPOS, TRUE, g_settings.opacity);
-                    ApplySettingsFromUi();
-                }
-                return 0;
-            }
+        }
+        case WM_SETCURSOR:
+            if (LOWORD(lp) == HTCLIENT) return TRUE;
             break;
-        }
-        case WM_CTLCOLORSTATIC: {
-            HWND ctl = (HWND)lp;
-            int id = GetDlgCtrlID(ctl);
-            if (id == IDC_BGCOLOR || id == IDC_TEXTCOLOR) {
-                int i = id == IDC_BGCOLOR ? 0 : 1;
-                if (g_swatchBrush[i]) DeleteObject(g_swatchBrush[i]);
-                g_swatchBrush[i] = CreateSolidBrush(id == IDC_BGCOLOR ? g_settings.bgColor : g_settings.textColor);
-                return (LRESULT)g_swatchBrush[i];
+        case WM_MOUSELEAVE:
+            g_sui.hover = -1;
+            g_sui.hoverLink = false;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        case WM_LBUTTONUP: {
+            int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+            int i = SettingsHitCard(x, y);
+            if (i >= 0) {
+                SetSettingValue(L"theme", JStr(kStyles[i].theme));
+                SetSettingValue(L"appearance.bubbleShape", JStr(kStyles[i].shape));
+                WriteSettingsFile();
+                ApplySettings(false);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            } else if (g_sui.hoverLink) {
+                WriteSettingsFile();
+                OpenSettingsFile();
             }
-            // Labels, checkboxes and sliders on the window's own background.
-            SetBkMode((HDC)wp, TRANSPARENT);
-            SetTextColor((HDC)wp, GetSysColor(COLOR_WINDOWTEXT));
-            return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
+            return 0;
         }
+        case WM_KEYDOWN:
+            if (wp == VK_ESCAPE) DestroyWindow(hwnd);
+            return 0;
+        case WM_COMMAND:
+            if (LOWORD(wp) == IDCANCEL) DestroyWindow(hwnd);
+            return 0;
+        case WM_SETTINGCHANGE:
+            InvalidateRect(hwnd, nullptr, FALSE);  // light/dark switch
+            break;
         case WM_DESTROY:
             if (g_settingsWnd == hwnd) g_settingsWnd = nullptr;
-            for (auto& b : g_swatchBrush)
-                if (b) {
-                    DeleteObject(b);
-                    b = nullptr;
-                }
             return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-static void CreateSettingsControls(HWND hwnd) {
-    int dpi = GetDpiForWindow(hwnd);
-    RECT client;
-    GetClientRect(hwnd, &client);
-    int pad = Sc(18, dpi), rowH = Sc(34, dpi), ctlH = Sc(26, dpi);
-    int colW = (client.right - pad * 3) / 2;
-    int labelW = colW * 44 / 100;
-    HINSTANCE inst = g_module;
-    auto font = [&](HWND h, bool bold = false) { SendMessageW(h, WM_SETFONT, (WPARAM)(bold ? g_settingsBold : g_settingsFont), FALSE); };
-    auto label = [&](int x, int y, int w, const wchar_t* text, bool bold = false) {
-        HWND h = CreateWindowExW(0, L"STATIC", text, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE, x, y, w, ctlH, hwnd, nullptr, inst, nullptr);
-        font(h, bold);
-    };
-    auto combo = [&](int x, int y, const ComboDef& cd) {
-        label(x, y, labelW, Tr(cd.en, cd.he));
-        HWND h = CreateWindowExW(0, WC_COMBOBOXW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, x + labelW, y, colW - labelW, Sc(240, dpi), hwnd,
-                                 (HMENU)(INT_PTR)cd.id, inst, nullptr);
-        font(h);
-        std::wstring cur = SettingStr(cd.key, cd.def);
-        int sel = 0;
-        for (size_t i = 0; i < cd.options.size(); i++) {
-            SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)Tr(cd.options[i].en, cd.options[i].he));
-            if (cur == cd.options[i].value) sel = (int)i;
-        }
-        SendMessageW(h, CB_SETCURSEL, sel, 0);
-    };
-    auto slider = [&](int x, int y, const SliderDef& sd) {
-        label(x, y, labelW, Tr(sd.en, sd.he));
-        int valueW = Sc(44, dpi);
-        HWND h = CreateWindowExW(0, TRACKBAR_CLASSW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | TBS_HORZ | TBS_NOTICKS, x + labelW, y, colW - labelW - valueW, ctlH, hwnd,
-                                 (HMENU)(INT_PTR)sd.id, inst, nullptr);
-        SendMessageW(h, TBM_SETRANGEMIN, FALSE, sd.lo);
-        SendMessageW(h, TBM_SETRANGEMAX, FALSE, sd.hi);
-        int v = Clamp(SettingInt(sd.key, sd.def), sd.lo, sd.hi);
-        if (sd.id == IDC_OPACITY) v = g_settings.opacity;  // themes set it
-        SendMessageW(h, TBM_SETPOS, TRUE, v);
-        HWND val = CreateWindowExW(0, L"STATIC", std::to_wstring(v).c_str(), WS_CHILD | WS_VISIBLE | SS_CENTER | SS_CENTERIMAGE, x + colW - valueW, y, valueW, ctlH, hwnd,
-                                   (HMENU)(INT_PTR)(sd.id + IDC_VALUE_OFFSET), inst, nullptr);
-        font(val);
-    };
-    auto check = [&](int x, int y, const CheckDef& ck) {
-        HWND h = CreateWindowExW(0, L"BUTTON", Tr(ck.en, ck.he), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, x, y, colW, ctlH, hwnd, (HMENU)(INT_PTR)ck.id, inst,
-                                 nullptr);
-        font(h);
-        CheckDlgButton(hwnd, ck.id, SettingInt(ck.key, ck.def ? 1 : 0) ? BST_CHECKED : BST_UNCHECKED);
-    };
-    auto swatch = [&](int x, int y, int id, const wchar_t* en, const wchar_t* he) {
-        label(x, y, labelW, Tr(en, he));
-        HWND h = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_NOTIFY | WS_BORDER, x + labelW, y + Sc(2, dpi), Sc(64, dpi), ctlH - Sc(4, dpi), hwnd,
-                                 (HMENU)(INT_PTR)id, inst, nullptr);
-        (void)h;
-        label(x + labelW + Sc(72, dpi), y, colW - labelW - Sc(72, dpi), Tr(L"(click to choose)", L"(לחץ לבחירה)"));
-    };
-    auto button = [&](int x, int y, int w, int id, const wchar_t* en, const wchar_t* he) {
-        HWND h = CreateWindowExW(0, L"BUTTON", Tr(en, he), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, x, y, w, Sc(30, dpi), hwnd, (HMENU)(INT_PTR)id, inst, nullptr);
-        font(h);
-    };
-
-    // Left column: look.
-    int x = pad, y = pad;
-    label(x, y, colW, Tr(L"Appearance", L"מראה"), true);
-    y += rowH;
-    for (auto& cd : LookCombos()) {
-        combo(x, y, cd);
-        y += rowH;
-    }
-    swatch(x, y, IDC_BGCOLOR, L"Background color", L"צבע רקע");
-    y += rowH;
-    swatch(x, y, IDC_TEXTCOLOR, L"Text color", L"צבע טקסט");
-    y += rowH;
-    for (auto& sd : Sliders()) {
-        slider(x, y, sd);
-        y += rowH;
-    }
-    for (auto& ck : LookChecks()) {
-        check(x, y, ck);
-        y += rowH;
-    }
-    int leftBottom = y;
-
-    // Right column: behaviour.
-    x = pad * 2 + colW;
-    y = pad;
-    label(x, y, colW, Tr(L"Behavior", L"התנהגות"), true);
-    y += rowH;
-    for (auto& cd : BehaviorCombos()) {
-        combo(x, y, cd);
-        y += rowH;
-    }
-    for (auto& ck : BehaviorChecks()) {
-        check(x, y, ck);
-        y += rowH;
-    }
-    y += rowH / 2;
-    label(x, y, colW, Tr(L"Tip: drag one folder onto another to merge them.", L"טיפ: גרירת תיקייה על תיקייה אחרת ממזגת אותן."));
-    y += rowH;
-    label(x, y, colW, Tr(L"Tip: right-click a folder for its color and shape.", L"טיפ: צבע וצורה לכל תיקייה בלחיצה ימנית עליה."));
-
-    // Buttons along the bottom.
-    int bw = (client.right - pad * 5) / 4, by = std::max(leftBottom, y + rowH) + Sc(6, dpi);
-    button(pad, by, bw, IDC_DEFAULTS, L"Restore defaults", L"שחזר ברירות מחדל");
-    button(pad * 2 + bw, by, bw, IDC_EDITFILE, L"Edit settings file", L"ערוך קובץ הגדרות");
-    button(pad * 3 + bw * 2, by, bw, IDC_OPENSTORE, L"Open files folder", L"פתח את תיקיית הקבצים");
-    button(pad * 4 + bw * 3, by, bw, IDC_CLOSEBTN, L"Close", L"סגור");
-
-    // Fit the window to the content.
-    RECT want = {0, 0, client.right, by + Sc(30, dpi) + pad};
-    DWORD style = (DWORD)GetWindowLongW(hwnd, GWL_STYLE), ex = (DWORD)GetWindowLongW(hwnd, GWL_EXSTYLE);
-    AdjustWindowRectExForDpi(&want, style, FALSE, ex, dpi);
-    SetWindowPos(hwnd, nullptr, 0, 0, want.right - want.left, want.bottom - want.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 static void OpenSettingsUi() {
@@ -5376,7 +5286,6 @@ static void OpenSettingsUi() {
         wc.lpfnWndProc = SettingsWndProc;
         wc.hInstance = g_module;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
         wc.lpszClassName = kSettingsClass;
         wc.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
         registered = RegisterClassExW(&wc) != 0;
@@ -5387,21 +5296,17 @@ static void OpenSettingsUi() {
     int dpi = MonitorDpi(mon);
     MONITORINFO mi = {sizeof(mi)};
     GetMonitorInfoW(mon, &mi);
-    NONCLIENTMETRICSW ncm = {sizeof(ncm)};
-    SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0, dpi);
-    if (g_settingsFont) DeleteObject(g_settingsFont);
-    if (g_settingsBold) DeleteObject(g_settingsBold);
-    ncm.lfMessageFont.lfHeight = -Sc(14, dpi);
-    g_settingsFont = CreateFontIndirectW(&ncm.lfMessageFont);
-    ncm.lfMessageFont.lfWeight = FW_SEMIBOLD;
-    ncm.lfMessageFont.lfHeight = -Sc(16, dpi);
-    g_settingsBold = CreateFontIndirectW(&ncm.lfMessageFont);
-    int w = Sc(820, dpi), h = Sc(600, dpi);
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    DWORD ex = WS_EX_APPWINDOW;
+    // Client: 3 cards of ~200 DIP + title + link.
+    RECT want = {0, 0, Sc(24 * 2 + 3 * 200 + 2 * 14, dpi), Sc(84 + 2 * 158 + 14 + 6 + 28 + 18, dpi)};
+    AdjustWindowRectExForDpi(&want, style, FALSE, ex, dpi);
+    int w = want.right - want.left, h = want.bottom - want.top;
     int x = (mi.rcWork.left + mi.rcWork.right - w) / 2, y = (mi.rcWork.top + mi.rcWork.bottom - h) / 2;
-    DWORD ex = WS_EX_APPWINDOW | WS_EX_CONTROLPARENT | (g_settings.hebrew ? WS_EX_LAYOUTRTL : 0);
-    g_settingsWnd = CreateWindowExW(ex, kSettingsClass, Tr(L"Floating Folders – Settings", L"תיקיות מרחפות – הגדרות"), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                                    x, y, w, h, nullptr, nullptr, g_module, nullptr);
+    g_settingsWnd = CreateWindowExW(ex, kSettingsClass, Tr(L"Floating Folders", L"תיקיות מרחפות"), style, x, y, w, h, nullptr, nullptr, g_module, nullptr);
     if (!g_settingsWnd) return;
+    BOOL darkTitle = !WindowsUsesLightTheme();
+    DwmSetWindowAttribute(g_settingsWnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &darkTitle, sizeof(darkTitle));
     ShowWindow(g_settingsWnd, SW_SHOW);
     SetForegroundWindow(g_settingsWnd);
 }

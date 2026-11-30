@@ -1,86 +1,81 @@
-"""Draws the Floating Folders app icon (assets/app.ico + assets/icon.png).
+"""Draws the app icon (assets/app.ico + assets/icon.png).
 
-An Android-launcher style folder: a blue-violet gradient squircle holding a
-frosted plate with four colourful app tiles. Each icon size is rendered at 8x
-and downsampled, so small sizes stay crisp.
+A dark slate rounded square with a thin light rim, holding a yellow
+Windows-style folder: the floating-folder bubble itself. The background around
+the square is transparent. Each size is rendered at 8x and downsampled.
 """
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter
 
 HERE = Path(__file__).parent
 SIZES = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]
-TILE_COLORS = [(255, 107, 107), (255, 194, 75), (46, 211, 183), (79, 195, 247)]
 
 
 def lerp(a, b, t):
-    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(len(a)))
 
 
-def rounded_mask(size, box, radius):
-    m = Image.new("L", (size, size), 0)
-    ImageDraw.Draw(m).rounded_rectangle(box, radius=radius, fill=255)
-    return m
+def vgradient(size, box, top, bottom, radius):
+    """A vertical gradient clipped to a rounded rectangle."""
+    w, h = size
+    grad = Image.new("RGBA", (w, h))
+    d = ImageDraw.Draw(grad)
+    y0, y1 = int(box[1]), int(box[3])
+    for y in range(h):
+        t = 0 if y <= y0 else 1 if y >= y1 else (y - y0) / max(1, y1 - y0)
+        d.line([(0, y), (w, y)], fill=lerp(top, bottom, t))
+    mask = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(mask).rounded_rectangle(box, radius=radius, fill=255)
+    out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    out.paste(grad, (0, 0), mask)
+    return out
 
 
 def render(px):
     S = px * 8
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     small = px <= 24
-    margin = S * (0.03 if small else 0.06)
-    box = (margin, margin, S - margin, S - margin)
-    radius = (S - 2 * margin) * 0.26
+    m = S * (0.02 if small else 0.05)
+    box = (m, m, S - m, S - m)
+    side = box[2] - box[0]
+    radius = side * 0.24
 
-    # Soft shadow (only where there's room for it).
-    if not small:
+    if not small:  # soft shadow under the square
         sh = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-        ImageDraw.Draw(sh).rounded_rectangle((box[0], box[1] + S * 0.02, box[2], box[3] + S * 0.02), radius=radius, fill=(20, 20, 60, 110))
-        img.alpha_composite(sh.filter(ImageFilter.GaussianBlur(S * 0.025)))
+        ImageDraw.Draw(sh).rounded_rectangle((box[0], box[1] + S * 0.015, box[2], box[3] + S * 0.015), radius=radius, fill=(0, 0, 0, 90))
+        img.alpha_composite(sh.filter(ImageFilter.GaussianBlur(S * 0.02)))
 
-    # Gradient squircle.
-    grad = Image.new("RGBA", (S, S))
-    top, bottom = (86, 140, 255), (142, 84, 255)
-    gd = ImageDraw.Draw(grad)
-    for y in range(S):
-        gd.line([(0, y), (S, y)], fill=lerp(top, bottom, y / S) + (255,))
-    img.paste(grad, (0, 0), rounded_mask(S, box, radius))
+    # Dark slate square, a little lighter at the top.
+    img.alpha_composite(vgradient((S, S), box, (52, 70, 92, 255), (30, 42, 58, 255), radius))
+    # Thin light rim.
+    rim = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    ImageDraw.Draw(rim).rounded_rectangle(box, radius=radius, outline=(200, 215, 235, 120), width=max(1, int(S * (0.03 if small else 0.012))))
+    img.alpha_composite(rim)
 
-    # Gloss on the upper half.
-    gloss = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(gloss).rounded_rectangle((box[0], box[1], box[2], box[1] + (box[3] - box[1]) * 0.5), radius=radius, fill=(255, 255, 255, 26))
-    img.alpha_composite(gloss.filter(ImageFilter.GaussianBlur(S * 0.01)))
-
-    # Frosted plate + 2x2 tiles.
-    inner = (box[2] - box[0])
-    pad = inner * (0.17 if small else 0.2)
-    plate = (box[0] + pad, box[1] + pad, box[2] - pad, box[3] - pad)
-    pw = plate[2] - plate[0]
-    if not small:
-        layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-        ImageDraw.Draw(layer).rounded_rectangle(plate, radius=pw * 0.24, fill=(255, 255, 255, 70), outline=(255, 255, 255, 120), width=max(1, int(S * 0.006)))
-        img.alpha_composite(layer)
-    gap = pw * (0.12 if small else 0.1)
-    inset = pw * (0.0 if small else 0.12)
-    cell = (pw - 2 * inset - gap) / 2
-    tiles = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    shine = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    d = ImageDraw.Draw(tiles)
-    ds = ImageDraw.Draw(shine)
-    for i, col in enumerate(TILE_COLORS):
-        r, c = divmod(i, 2)
-        x = plate[0] + inset + c * (cell + gap)
-        y = plate[1] + inset + r * (cell + gap)
-        d.rounded_rectangle((x, y, x + cell, y + cell), radius=cell * 0.3, fill=col + (255,))
-        if not small:  # soft shine on the top half of each tile (blended, not punched)
-            ds.rounded_rectangle((x, y, x + cell, y + cell * 0.5), radius=cell * 0.3, fill=(255, 255, 255, 45))
-    img.alpha_composite(tiles)
-    img.alpha_composite(shine)
+    # Yellow folder, Windows 11 style: a darker back with a tab, a lighter front.
+    fw = side * (0.66 if small else 0.58)
+    fh = fw * 0.78
+    fx = box[0] + (side - fw) / 2
+    fy = box[1] + (side - fh) / 2 + side * 0.01
+    r = fw * 0.07
+    back = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    bd = ImageDraw.Draw(back)
+    tab_w, tab_h = fw * 0.42, fh * 0.16
+    bd.rounded_rectangle((fx, fy, fx + tab_w, fy + tab_h * 2), radius=r, fill=(232, 160, 32, 255))
+    bd.rounded_rectangle((fx, fy + tab_h, fx + fw, fy + fh), radius=r, fill=(232, 160, 32, 255))
+    img.alpha_composite(back)
+    front_box = (fx, fy + fh * 0.28, fx + fw, fy + fh)
+    img.alpha_composite(vgradient((S, S), front_box, (255, 222, 110, 255), (250, 190, 50, 255), r))
+    if not small:  # a faint highlight line along the front's top edge
+        hl = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+        ImageDraw.Draw(hl).rounded_rectangle((fx + r, front_box[1] + S * 0.004, fx + fw - r, front_box[1] + S * 0.012), radius=S * 0.004, fill=(255, 245, 200, 160))
+        img.alpha_composite(hl)
     return img.resize((px, px), Image.LANCZOS)
 
 
 def main():
     images = [render(s) for s in SIZES]
-    big = images[-1]
-    big.save(HERE / "app.ico", format="ICO", sizes=[(s, s) for s in SIZES], append_images=images[:-1])
+    images[-1].save(HERE / "app.ico", format="ICO", sizes=[(s, s) for s in SIZES], append_images=images[:-1])
     render(512).save(HERE / "icon.png")
     print("wrote", HERE / "app.ico", HERE / "icon.png")
 
