@@ -4120,7 +4120,7 @@ static const wchar_t* Tr(const wchar_t* en, const wchar_t* he) {
     return g_settings.hebrew ? he : en;
 }
 
-enum : UINT {
+enum : int {
     CMD_SHAPE_DEFAULT = 60, CMD_SHAPE_ROUNDED, CMD_SHAPE_CIRCLE, CMD_SHAPE_NONE,
     CMD_COLOR_DEFAULT = 70,  // + 1..9 = kPalette
     CMD_LINK = 90, CMD_UNLINK, CMD_NEW_LINKED,
@@ -5235,7 +5235,10 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 g_swatchBrush[i] = CreateSolidBrush(id == IDC_BGCOLOR ? g_settings.bgColor : g_settings.textColor);
                 return (LRESULT)g_swatchBrush[i];
             }
-            break;
+            // Labels, checkboxes and sliders on the window's own background.
+            SetBkMode((HDC)wp, TRANSPARENT);
+            SetTextColor((HDC)wp, GetSysColor(COLOR_WINDOWTEXT));
+            return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
         }
         case WM_DESTROY:
             if (g_settingsWnd == hwnd) g_settingsWnd = nullptr;
