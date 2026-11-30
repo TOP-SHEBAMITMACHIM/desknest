@@ -2,7 +2,7 @@
 // @id              floating-folders
 // @name            Floating Folders
 // @description     Android-launcher style floating folders on the Windows desktop
-// @version         1.0.0
+// @version         1.1.0
 // @author          floating-folders
 // @include         explorer.exe
 // @architecture    x86-64

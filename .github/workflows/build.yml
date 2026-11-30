@@ -44,10 +44,10 @@ jobs:
             '-std=c++23', '-O2', '-ffp-exception-behavior=maytrap', '-mguard=cf-nochecks', '-shared', '-s',
             '-DUNICODE', '-D_UNICODE', '-Wno-unneeded-internal-declaration', '-Wno-deprecated-declarations',
             '-DWINVER=0x0A00', '-D_WIN32_WINNT=0x0A00', '-D_WIN32_IE=0x0A00', '-DNTDDI_VERSION=0x0A000008',
-            '-D__USE_MINGW_ANSI_STDIO=0', '-DWH_MOD', '-DWH_MOD_ID=L"floating-folders"', '-DWH_MOD_VERSION=L"1.0.0"',
+            '-D__USE_MINGW_ANSI_STDIO=0', '-DWH_MOD', '-DWH_MOD_ID=L"local@floating-folders"', '-DWH_MOD_VERSION=L"1.1.0"',
             '-DWH_WINDHAWK_VERSION=0x01070300',
             $env:WH_LIB, '-x', 'c++', $src, '-include', 'windhawk_api.h', "-I$env:WH_INCLUDE",
-            '-target', 'x86_64-w64-mingw32', '-Wl,--export-all-symbols', '-o', 'out/floating-folders_1.0.0.dll',
+            '-target', 'x86_64-w64-mingw32', '-Wl,--export-all-symbols', '-o', 'out/floating-folders.dll',
             '-ferror-limit=0', '-Wall', '-Wextra', '-Wno-unused-parameter', '-Wno-missing-field-initializers', '-Wno-cast-function-type-mismatch'
           ) + $opts
           New-Item -ItemType Directory -Force out | Out-Null
@@ -68,10 +68,37 @@ jobs:
           & $env:CLANG @cargs
           if ($LASTEXITCODE) { throw "test host compile failed" }
 
+      - name: Build the one-click installer (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress | Out-Null
+          Copy-Item floating-folders.wh.cpp out/floating-folders.wh.cpp
+          $iscc = Get-ChildItem 'C:\Program Files (x86)\Inno Setup 6','C:\Program Files\Inno Setup 6' -Filter ISCC.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          & $iscc.FullName /Qp "/DAppVersion=1.1.0" "/DBuildId=$env:GITHUB_RUN_NUMBER" "/DSrcDir=$PWD\out" "/O$PWD\out" installer\FloatingFolders.iss
+          if ($LASTEXITCODE) { throw "installer build failed" }
+
+      - name: Test the installer on this clean machine (silent)
+        shell: pwsh
+        run: |
+          $p = Start-Process out\FloatingFoldersSetup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=$PWD\install.log" -PassThru -Wait
+          "setup exit code: $($p.ExitCode)"
+          Get-Content install.log | Select-Object -Last 25
+          "--- Windhawk installed: $(Test-Path 'C:\Program Files\Windhawk\windhawk.exe')"
+          reg query "HKLM\SOFTWARE\Windhawk\Engine\Mods\local@floating-folders" /s
+          Get-ChildItem 'C:\ProgramData\Windhawk\Engine\Mods\64','C:\ProgramData\Windhawk\ModsSource' | Select-Object FullName, Length
+          if ($p.ExitCode -ne 0) { throw "setup failed" }
+          $lib = (Get-ItemProperty 'HKLM:\SOFTWARE\Windhawk\Engine\Mods\local@floating-folders').LibraryFileName
+          if (-not (Test-Path "C:\ProgramData\Windhawk\Engine\Mods\64\$lib")) { throw "mod DLL missing" }
+          # uninstall must remove the registration
+          $u = Get-ChildItem 'C:\Program Files\Floating Folders' -Filter 'unins*.exe' | Select-Object -First 1
+          Start-Process $u.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait
+          Start-Sleep 3
+          "--- after uninstall, key exists: $(Test-Path 'HKLM:\SOFTWARE\Windhawk\Engine\Mods\local@floating-folders')"
+          if (Test-Path 'HKLM:\SOFTWARE\Windhawk\Engine\Mods\local@floating-folders') { throw "uninstall left the mod registered" }
+
       - name: Package
         shell: pwsh
         run: |
-          Copy-Item floating-folders.wh.cpp out/floating-folders.wh.cpp
           Copy-Item floating-folders.wh.cpp out/mod.wh.cpp
           Copy-Item README.md out/ -ErrorAction SilentlyContinue
           Get-ChildItem out | Select-Object Name, Length
