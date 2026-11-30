@@ -5745,7 +5745,7 @@ static void PaintAbout(HWND hwnd, HDC hdc) {
         centered(L"DeskNest", Scf(24, dpi), true, col.text);
         centered(std::wstring(Tr(L"Version ", L"גרסה ")) + FF_APP_VERSION, Scf(13, dpi), false, col.sub);
         y += Scf(6, dpi);
-        centered(Tr(L"Android-style floating folders for the Windows desktop.", L"תיקיות מרחפות בסגנון Android לשולחן העבודה של Windows."), Scf(14, dpi), false,
+        centered(Tr(L"Android-style floating folders for the Windows desktop.", L"תיקיות מרחפות לשולחן העבודה, בסגנון מסך הבית של אנדרואיד."), Scf(14, dpi), false,
                  col.text, 2);
         centered(Tr(L"Made by TOP-SHEBAMITMACHIM", L"פותח על ידי טופ שבמתמחים"), Scf(13, dpi), false, col.sub);
 
