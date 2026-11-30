@@ -6,7 +6,7 @@
 // @author          floating-folders
 // @include         explorer.exe
 // @architecture    x86-64
-// @compilerOptions -lole32 -loleaut32 -luuid -lgdiplus -lshell32 -lshlwapi -lshcore -lgdi32 -luser32 -lmsimg32
+// @compilerOptions -lole32 -loleaut32 -luuid -lgdiplus -lshell32 -lshlwapi -lshcore -lgdi32 -luser32 -lmsimg32 -ladvapi32
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
@@ -61,11 +61,11 @@ default install). It survives Explorer and Windows restarts.
 - enabled: true
   $name: Show floating folders
   $description: Turn off to hide all folders without unloading the mod
-- visibilityMode: desktopFocused
+- visibilityMode: desktopLayer
   $name: When to show folders
   $options:
-  - desktopFocused: Only while the desktop is active (hide when another app is active)
-  - desktopLayer: Like desktop icons (visible wherever the desktop is not covered)
+  - desktopLayer: Anchored to the desktop, like desktop icons
+  - desktopFocused: Only while the desktop is the active window
 - language: auto
   $name: Language
   $options:
@@ -112,8 +112,6 @@ default install). It survives Explorer and Windows restarts.
     - singleClick: Single click
   - closeAfterLaunch: true
     $name: Close the panel after launching an item
-  - removeOnDragOut: false
-    $name: Remove an item from the folder when it's dragged out to another place
   $name: Behavior
 - newFolders: [""]
   $name: Create folders
@@ -138,6 +136,7 @@ default install). It survives Explorer and Windows restarts.
 #include <objidl.h>
 #include <ole2.h>
 #include <gdiplus.h>
+#include <commctrl.h>
 
 #include <algorithm>
 #include <atomic>
@@ -194,6 +193,14 @@ static const CLSID kCLSID_FileOpenDialog = {0xDC1C5A9C, 0xE88A, 0x4dde, {0xA5, 0
 static const IID kIID_IDropTargetHelper = {0x4657278B, 0x411B, 0x11D2, {0x83, 0x9A, 0x00, 0xC0, 0x4F, 0xD9, 0x18, 0xD0}};
 static const IID kIID_IDragSourceHelper = {0xDE5BF786, 0x477A, 0x11D2, {0x83, 0x9D, 0x00, 0xC0, 0x4F, 0xD9, 0x18, 0xD0}};
 static const CLSID kCLSID_DragDropHelper = {0x4657278A, 0x411B, 0x11D2, {0x83, 0x9A, 0x00, 0xC0, 0x4F, 0xD9, 0x18, 0xD0}};
+static const CLSID kCLSID_FileOperation = {0x3AD05575, 0x8857, 0x4850, {0x92, 0x77, 0x11, 0xB8, 0x5B, 0xDB, 0x8E, 0x09}};
+static const IID kIID_IFileOperation = {0x947AAB5F, 0x0A5C, 0x4C13, {0xB4, 0xD6, 0x4B, 0xF7, 0x83, 0x6F, 0xC9, 0xF8}};
+static const CLSID kCLSID_ShellLink = {0x00021401, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+static const IID kIID_IShellLinkW = {0x000214F9, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+static const IID kIID_IPersistFile = {0x0000010B, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+#ifndef FOFX_ADDUNDORECORD
+#define FOFX_ADDUNDORECORD 0x20000000
+#endif
 static const GUID kBHID_DataObject = {0xB8C0BD9F, 0xED24, 0x455c, {0x83, 0xE6, 0xD5, 0x39, 0x0C, 0x4F, 0xE8, 0xC4}};
 
 template <typename T>
@@ -214,7 +221,7 @@ enum StrId {
     S_Duplicate, S_Delete, S_NewFolder, S_RunAdmin, S_OpenLocation, S_Remove,
     S_Properties, S_SortByName, S_Close, S_EmptyHint, S_DeleteConfirm,
     S_Missing, S_DefaultName, S_NewFolderName, S_CopySuffix, S_Images,
-    S_ExitTestHost, S_Count
+    S_ExitTestHost, S_MoveToDesktop, S_DeleteItem, S_FolderTypeName, S_Count
 };
 
 static const wchar_t* const kStringsEn[S_Count] = {
@@ -224,9 +231,10 @@ static const wchar_t* const kStringsEn[S_Count] = {
     L"New floating folder", L"Run as administrator", L"Open file location",
     L"Remove from folder", L"Properties", L"Sort by name", L"Close",
     L"Drag apps, files or shortcuts here",
-    L"Delete the folder \"%ls\"?\n\nOnly the folder and its shortcuts are removed. Your files are not deleted.",
+    L"Delete the folder \"%ls\"?\n\nThe files inside it are moved back to the desktop.",
     L"\"%ls\" can't be found.\n\nRemove it from the folder?",
     L"Folder", L"New folder", L" - Copy", L"Images and icons", L"Exit test host",
+    L"Move to desktop", L"Delete", L"Floating folder",
 };
 
 static const wchar_t* const kStringsHe[S_Count] = {
@@ -253,13 +261,16 @@ static const wchar_t* const kStringsHe[S_Count] = {
     L"\u05DE\u05D9\u05D9\u05DF \u05DC\u05E4\u05D9 \u05E9\u05DD",           // מיין לפי שם
     L"\u05E1\u05D2\u05D5\u05E8",                                           // סגור
     L"\u05D2\u05E8\u05D5\u05E8 \u05DC\u05DB\u05D0\u05DF \u05EA\u05D5\u05DB\u05E0\u05D5\u05EA, \u05E7\u05D1\u05E6\u05D9\u05DD \u05D0\u05D5 \u05E7\u05D9\u05E6\u05D5\u05E8\u05D9 \u05D3\u05E8\u05DA",  // גרור לכאן תוכנות, קבצים או קיצורי דרך
-    L"\u05DC\u05DE\u05D7\u05D5\u05E7 \u05D0\u05EA \u05D4\u05EA\u05D9\u05E7\u05D9\u05D9\u05D4 \"%ls\"?\n\n\u05E8\u05E7 \u05D4\u05EA\u05D9\u05E7\u05D9\u05D9\u05D4 \u05D5\u05D4\u05E7\u05D9\u05E6\u05D5\u05E8\u05D9\u05DD \u05E9\u05D1\u05D4 \u05D9\u05D9\u05DE\u05D7\u05E7\u05D5. \u05D4\u05E7\u05D1\u05E6\u05D9\u05DD \u05E2\u05E6\u05DE\u05DD \u05DC\u05D0 \u05D9\u05D9\u05DE\u05D7\u05E7\u05D5.",
+    L"למחוק את התיקייה \"%ls\"?\n\nהקבצים שבתוכה יוחזרו לשולחן העבודה.",
     L"\"%ls\" \u05DC\u05D0 \u05E0\u05DE\u05E6\u05D0.\n\n\u05DC\u05D4\u05E1\u05D9\u05E8 \u05D0\u05D5\u05EA\u05D5 \u05DE\u05D4\u05EA\u05D9\u05E7\u05D9\u05D9\u05D4?",
     L"\u05EA\u05D9\u05E7\u05D9\u05D9\u05D4",                              // תיקייה
     L"\u05EA\u05D9\u05E7\u05D9\u05D9\u05D4 \u05D7\u05D3\u05E9\u05D4",      // תיקייה חדשה
     L" - \u05E2\u05D5\u05EA\u05E7",                                        //  - עותק
     L"\u05EA\u05DE\u05D5\u05E0\u05D5\u05EA \u05D5\u05E1\u05DE\u05DC\u05D9\u05DD",  // תמונות וסמלים
     L"\u05E1\u05D2\u05D5\u05E8 \u05D0\u05EA \u05EA\u05D5\u05DB\u05E0\u05EA \u05D4\u05D1\u05D3\u05D9\u05E7\u05D4",  // סגור את תוכנת הבדיקה
+    L"העבר לשולחן העבודה",
+    L"מחק",
+    L"תיקייה מרחפת",
 };
 
 // ---------------------------------------------------------------------------
@@ -270,7 +281,7 @@ enum class VisibilityMode { DesktopFocused, DesktopLayer };
 
 struct Settings {
     bool enabled = true;
-    VisibilityMode visibility = VisibilityMode::DesktopFocused;
+    VisibilityMode visibility = VisibilityMode::DesktopLayer;
     bool hebrew = false;
     int opacity = 55;
     int blurRadius = 24;
@@ -287,7 +298,6 @@ struct Settings {
     bool openFolderSingleClick = false;
     bool launchItemSingleClick = false;
     bool closeAfterLaunch = true;
-    bool removeOnDragOut = false;
     std::vector<std::wstring> newFolders;
     bool resetAll = false;
 };
@@ -356,9 +366,9 @@ static std::wstring SettingStrIndexed(const wchar_t* fmt, int index, const wchar
 static void LoadSettings() {
     Settings s;
     s.enabled = SettingInt(L"enabled", 1) != 0;
-    s.visibility = SettingStr(L"visibilityMode", L"desktopFocused") == L"desktopLayer"
-                       ? VisibilityMode::DesktopLayer
-                       : VisibilityMode::DesktopFocused;
+    s.visibility = SettingStr(L"visibilityMode", L"desktopLayer") == L"desktopFocused"
+                       ? VisibilityMode::DesktopFocused
+                       : VisibilityMode::DesktopLayer;
     std::wstring lang = SettingStr(L"language", L"auto");
     if (lang == L"he")
         s.hebrew = true;
@@ -381,7 +391,6 @@ static void LoadSettings() {
     s.openFolderSingleClick = SettingStr(L"behavior.openFolderWith", L"doubleClick") == L"singleClick";
     s.launchItemSingleClick = SettingStr(L"behavior.launchItemWith", L"doubleClick") == L"singleClick";
     s.closeAfterLaunch = SettingInt(L"behavior.closeAfterLaunch", 1) != 0;
-    s.removeOnDragOut = SettingInt(L"behavior.removeOnDragOut", 0) != 0;
     for (int i = 0; i < 256; i++) {
         std::wstring name = SettingStrIndexed(L"newFolders[%d]", i, L"");
         if (name.empty()) {
@@ -772,6 +781,9 @@ enum : UINT {
     WM_APP_SETTINGS,
     WM_APP_CHECKFG,
     WM_APP_RENAME_DONE,
+    WM_APP_FILEOP,
+    WM_APP_NEWFOLDER_AT,
+    WM_APP_SHELLNOTIFY,
 };
 
 enum : UINT_PTR {
@@ -1508,6 +1520,333 @@ static void BeginRename(FFolder* f, const RECT& screenRect, int dpi);
 static void ShowTileMenu(FFolder* f, POINT pt);
 
 // ---------------------------------------------------------------------------
+// Folder storage: every floating folder is a real directory
+// (%USERPROFILE%\Floating Folders\<id>). Dropping a file from the desktop moves
+// the file itself into it; dragging it out moves it back.
+// ---------------------------------------------------------------------------
+
+static std::wstring g_storeRoot;
+static std::wstring g_desktopDir, g_publicDesktopDir;
+
+static std::wstring KnownFolderPath(REFKNOWNFOLDERID id) {
+    PWSTR p = nullptr;
+    std::wstring r;
+    if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &p)) && p) r = p;
+    CoTaskMemFree(p);
+    return r;
+}
+
+static void InitStorePaths() {
+    g_desktopDir = KnownFolderPath(FOLDERID_Desktop);
+    g_publicDesktopDir = KnownFolderPath(FOLDERID_PublicDesktop);
+    std::wstring profile = KnownFolderPath(FOLDERID_Profile);
+#ifdef FF_STANDALONE
+    g_storeRoot = profile + L"\\Floating Folders (test)";
+#else
+    g_storeRoot = profile + L"\\Floating Folders";
+#endif
+}
+
+static std::wstring FolderDir(const FFolder* f) {
+    return g_storeRoot + L"\\" + std::to_wstring(f->id);
+}
+
+static bool EnsureFolderDir(const FFolder* f) {
+    std::wstring d = FolderDir(f);
+    int r = SHCreateDirectoryExW(nullptr, d.c_str(), nullptr);
+    return r == ERROR_SUCCESS || r == ERROR_ALREADY_EXISTS || r == ERROR_FILE_EXISTS;
+}
+
+static bool SamePath(const std::wstring& a, const std::wstring& b) {
+    return _wcsicmp(a.c_str(), b.c_str()) == 0;
+}
+
+static std::wstring ParentDir(const std::wstring& p) {
+    size_t i = p.find_last_of(L'\\');
+    return i == std::wstring::npos ? std::wstring() : p.substr(0, i);
+}
+
+static bool IsInDir(const std::wstring& path, const std::wstring& dir) {
+    return !dir.empty() && SamePath(ParentDir(path), dir);
+}
+
+static bool IsDesktopDir(const std::wstring& dir) {
+    return (!g_desktopDir.empty() && SamePath(dir, g_desktopDir)) || (!g_publicDesktopDir.empty() && SamePath(dir, g_publicDesktopDir));
+}
+
+static bool FileExists(const std::wstring& p) {
+    return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+static std::wstring DisplayNameOf(const std::wstring& path) {
+    std::wstring name;
+    IShellItem* si = nullptr;
+    if (SUCCEEDED(SHCreateItemFromParsingName(path.c_str(), nullptr, kIID_IShellItem, (void**)&si))) {
+        PWSTR d = nullptr;
+        if (SUCCEEDED(si->GetDisplayName(SIGDN_NORMALDISPLAY, &d)) && d) {
+            name = d;
+            CoTaskMemFree(d);
+        }
+        si->Release();
+    }
+    if (name.empty()) name = PathFindFileNameW(path.c_str());
+    return name;
+}
+
+static std::vector<std::wstring> ListDir(const std::wstring& dir) {
+    std::vector<std::wstring> out;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileExW((dir + L"\\*").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
+    if (h == INVALID_HANDLE_VALUE) return out;
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        if (fd.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) continue;
+        out.push_back(dir + L"\\" + fd.cFileName);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    std::sort(out.begin(), out.end(), [](const std::wstring& a, const std::wstring& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; });
+    return out;
+}
+
+// Makes the item list match the folder's directory: entries whose file left
+// the directory are dropped, files that appeared in it are appended.
+static bool SyncFolderWithDir(FFolder* f) {
+    std::wstring dir = FolderDir(f);
+    bool changed = false;
+    for (size_t i = 0; i < f->items.size();) {
+        if (IsInDir(f->items[i].path, dir) && !FileExists(f->items[i].path)) {
+            f->items.erase(f->items.begin() + i);
+            changed = true;
+        } else {
+            i++;
+        }
+    }
+    for (auto& p : ListDir(dir)) {
+        bool known = false;
+        for (auto& it : f->items)
+            if (SamePath(it.path, p)) known = true;
+        if (!known) {
+            f->items.push_back({p, DisplayNameOf(p)});
+            changed = true;
+        }
+    }
+    if (changed) MarkDirty();
+    return changed;
+}
+
+enum class FileOpKind { Move, Copy, Link };
+
+struct OpItem {
+    PIDLIST_ABSOLUTE pidl = nullptr;  // owned
+    std::wstring fsPath;              // empty for virtual items (Start menu apps etc.)
+    FileOpKind kind = FileOpKind::Move;
+};
+
+struct PendingOp {
+    int folderId = 0;
+    int index = -1;
+    std::vector<OpItem> items;
+    ~PendingOp() {
+        for (auto& it : items)
+            if (it.pidl) CoTaskMemFree(it.pidl);
+    }
+};
+static std::vector<std::unique_ptr<PendingOp>> g_pendingOps;
+
+static bool SameVolume(const std::wstring& a, const std::wstring& b) {
+    wchar_t va[MAX_PATH] = {}, vb[MAX_PATH] = {};
+    if (!GetVolumePathNameW(a.c_str(), va, MAX_PATH) || !GetVolumePathNameW(b.c_str(), vb, MAX_PATH)) return false;
+    return _wcsicmp(va, vb) == 0;
+}
+
+// Explorer-like rules: from the desktop always move; Ctrl = copy, Alt or
+// Ctrl+Shift = shortcut, Shift = move; programs get a shortcut; otherwise move
+// on the same drive and copy across drives.
+static FileOpKind ChooseKind(const std::wstring& fsPath, DWORD keys) {
+    if (fsPath.empty()) return FileOpKind::Link;
+    if ((keys & MK_ALT) || ((keys & MK_CONTROL) && (keys & MK_SHIFT))) return FileOpKind::Link;
+    if (keys & MK_CONTROL) return FileOpKind::Copy;
+    if (keys & MK_SHIFT) return FileOpKind::Move;
+    if (IsDesktopDir(ParentDir(fsPath))) return FileOpKind::Move;
+    if (_wcsicmp(PathFindExtensionW(fsPath.c_str()), L".exe") == 0) return FileOpKind::Link;
+    return SameVolume(fsPath, g_storeRoot) ? FileOpKind::Move : FileOpKind::Copy;
+}
+
+static DWORD EffectForKind(FileOpKind k) {
+    return k == FileOpKind::Move ? DROPEFFECT_MOVE : (k == FileOpKind::Copy ? DROPEFFECT_COPY : DROPEFFECT_LINK);
+}
+
+static std::wstring SafeFileName(std::wstring n) {
+    for (auto& c : n)
+        if (wcschr(L"\\/:*?\"<>|", c) || c < 0x20) c = L'_';
+    while (!n.empty() && (n.back() == L' ' || n.back() == L'.')) n.pop_back();
+    return n.empty() ? std::wstring(L"Shortcut") : n;
+}
+
+static bool CreateShortcutIn(PIDLIST_ABSOLUTE pidl, const std::wstring& dir) {
+    if (!pidl) return false;
+    PWSTR name = nullptr;
+    std::wstring base = L"Shortcut";
+    if (SUCCEEDED(SHGetNameFromIDList(pidl, SIGDN_NORMALDISPLAY, &name)) && name) {
+        base = SafeFileName(name);
+        CoTaskMemFree(name);
+    }
+    std::wstring file = dir + L"\\" + base + L".lnk";
+    for (int i = 2; FileExists(file) && i < 1000; i++) file = dir + L"\\" + base + L" (" + std::to_wstring(i) + L").lnk";
+    IShellLinkW* link = nullptr;
+    if (FAILED(CoCreateInstance(kCLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, kIID_IShellLinkW, (void**)&link))) return false;
+    bool ok = false;
+    if (SUCCEEDED(link->SetIDList(pidl))) {
+        IPersistFile* pf = nullptr;
+        if (SUCCEEDED(link->QueryInterface(kIID_IPersistFile, (void**)&pf))) {
+            ok = SUCCEEDED(pf->Save(file.c_str(), TRUE));
+            pf->Release();
+        }
+    }
+    link->Release();
+    return ok;
+}
+
+enum class ShellOp { Move, Copy, Delete };
+
+// Moves/copies/deletes files with the shell's own engine (progress UI,
+// conflict handling, UAC prompts, undo, recycle bin).
+static bool ShellFileOp(HWND owner, const std::vector<std::wstring>& paths, ShellOp op, const std::wstring& destDir) {
+    if (paths.empty()) return true;
+    IFileOperation* fo = nullptr;
+    if (FAILED(CoCreateInstance(kCLSID_FileOperation, nullptr, CLSCTX_ALL, kIID_IFileOperation, (void**)&fo))) return false;
+    fo->SetOwnerWindow(owner);
+    fo->SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR | FOFX_ADDUNDORECORD | (op == ShellOp::Delete ? 0 : FOF_RENAMEONCOLLISION));
+    IShellItem* dest = nullptr;
+    if (op != ShellOp::Delete && FAILED(SHCreateItemFromParsingName(destDir.c_str(), nullptr, kIID_IShellItem, (void**)&dest))) {
+        fo->Release();
+        return false;
+    }
+    int queued = 0;
+    for (auto& p : paths) {
+        IShellItem* si = nullptr;
+        if (FAILED(SHCreateItemFromParsingName(p.c_str(), nullptr, kIID_IShellItem, (void**)&si))) continue;
+        HRESULT hr = op == ShellOp::Move ? fo->MoveItem(si, dest, nullptr, nullptr)
+                     : op == ShellOp::Copy ? fo->CopyItem(si, dest, nullptr, nullptr)
+                                           : fo->DeleteItem(si, nullptr);
+        if (SUCCEEDED(hr)) queued++;
+        si->Release();
+    }
+    HRESULT hr = S_OK;
+    if (queued) {
+        ModalScope modal;
+        hr = fo->PerformOperations();
+    }
+    SafeRelease(dest);
+    fo->Release();
+    if (FAILED(hr)) FFLOG(L"File operation failed (0x%08X)", (unsigned)hr);
+    return SUCCEEDED(hr);
+}
+
+static void SyncAllFolders() {
+    for (auto& f : g_folders) {
+        if (SyncFolderWithDir(f.get())) TileRefresh(f.get());
+    }
+}
+
+// Runs a queued drop/add: moves, copies or creates shortcuts in the folder's
+// directory, then inserts the new files at `index`.
+static void RunPendingOp(PendingOp& op, HWND owner) {
+    FFolder* f = FindFolder(op.folderId);
+    if (!f || !EnsureFolderDir(f)) return;
+    std::wstring dir = FolderDir(f);
+    std::vector<std::wstring> before = ListDir(dir);
+    std::vector<std::wstring> moves, copies;
+    for (auto& it : op.items) {
+        if (it.kind == FileOpKind::Link || it.fsPath.empty())
+            CreateShortcutIn(it.pidl, dir);
+        else if (IsInDir(it.fsPath, dir))
+            continue;  // already in this folder
+        else
+            (it.kind == FileOpKind::Move ? moves : copies).push_back(it.fsPath);
+    }
+    ShellFileOp(owner, moves, ShellOp::Move, dir);
+    if (!g_quitting) ShellFileOp(owner, copies, ShellOp::Copy, dir);
+    f = FindFolder(op.folderId);
+    if (!f) return;
+    std::vector<Item> fresh;
+    for (auto& p : ListDir(dir)) {
+        bool old = false;
+        for (auto& b : before)
+            if (SamePath(b, p)) old = true;
+        for (auto& it : f->items)
+            if (SamePath(it.path, p)) old = true;
+        if (!old) fresh.push_back({p, DisplayNameOf(p)});
+    }
+    // Keep the order of the dropped items where the names allow it.
+    auto rank = [&](const Item& item) {
+        std::wstring fn = PathFindFileNameW(item.path.c_str());
+        for (size_t i = 0; i < op.items.size(); i++) {
+            std::wstring src = op.items[i].fsPath.empty() ? std::wstring() : std::wstring(PathFindFileNameW(op.items[i].fsPath.c_str()));
+            if (!src.empty() && _wcsnicmp(fn.c_str(), src.c_str(), std::min(fn.size(), src.size())) == 0) return (int)i;
+        }
+        return (int)op.items.size();
+    };
+    std::stable_sort(fresh.begin(), fresh.end(), [&](const Item& a, const Item& b) { return rank(a) < rank(b); });
+    InsertItems(f, std::move(fresh), op.index);
+    SyncAllFolders();  // a move between two floating folders empties the source
+    MarkDirty();
+    TileRefresh(f);
+    PanelRefresh();
+}
+
+static void QueueOp(std::unique_ptr<PendingOp> op) {
+    if (!op || op->items.empty()) return;
+    g_pendingOps.push_back(std::move(op));
+    PostMessageW(g_controller, WM_APP_FILEOP, 0, 0);
+}
+
+static OpItem OpItemFromPath(const std::wstring& path, FileOpKind kind) {
+    OpItem it;
+    SHParseDisplayName(path.c_str(), nullptr, &it.pidl, 0, nullptr);
+    if (FileExists(path)) it.fsPath = path;
+    it.kind = it.fsPath.empty() ? FileOpKind::Link : kind;
+    return it;
+}
+
+// Moves every file of a folder to the desktop. Returns false if some stayed.
+static bool EmptyFolderToDesktop(FFolder* f, HWND owner) {
+    std::wstring dir = FolderDir(f);
+    std::vector<std::wstring> files = ListDir(dir);
+    if (!files.empty()) ShellFileOp(owner, files, ShellOp::Move, g_desktopDir);
+    if (!ListDir(dir).empty()) return false;
+    RemoveDirectoryW(dir.c_str());
+    return true;
+}
+
+static DWORD GetPerformedEffect(IDataObject* data, DWORD fallback) {
+    static CLIPFORMAT cf = (CLIPFORMAT)RegisterClipboardFormatW(CFSTR_PERFORMEDDROPEFFECT);
+    FORMATETC fe = {cf, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM sm = {};
+    if (FAILED(data->GetData(&fe, &sm))) return fallback;
+    DWORD v = fallback;
+    if (void* p = GlobalLock(sm.hGlobal)) {
+        v = *(DWORD*)p;
+        GlobalUnlock(sm.hGlobal);
+    }
+    ReleaseStgMedium(&sm);
+    return v;
+}
+
+static void SetDwordFormat(IDataObject* data, const wchar_t* format, DWORD value) {
+    CLIPFORMAT cf = (CLIPFORMAT)RegisterClipboardFormatW(format);
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+    if (!h) return;
+    *(DWORD*)GlobalLock(h) = value;
+    GlobalUnlock(h);
+    FORMATETC fe = {cf, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM sm = {};
+    sm.tymed = TYMED_HGLOBAL;
+    sm.hGlobal = h;
+    if (FAILED(data->SetData(&fe, &sm, TRUE))) GlobalFree(h);
+}
+
+// ---------------------------------------------------------------------------
 // OLE drag and drop
 // ---------------------------------------------------------------------------
 
@@ -1571,6 +1910,7 @@ class DropTarget final : public IDropTarget {
 
     HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* data, DWORD keys, POINTL pt, DWORD* effect) override {
         accept_ = false;
+        firstPath_.clear();
         if (g_drag.active) {
             accept_ = true;
         } else {
@@ -1578,17 +1918,26 @@ class DropTarget final : public IDropTarget {
             if (SUCCEEDED(SHCreateShellItemArrayFromDataObject(data, kIID_IShellItemArray, (void**)&arr))) {
                 DWORD count = 0;
                 accept_ = SUCCEEDED(arr->GetCount(&count)) && count > 0;
+                IShellItem* first = nullptr;
+                if (accept_ && SUCCEEDED(arr->GetItemAt(0, &first))) {
+                    PWSTR fs = nullptr;
+                    if (SUCCEEDED(first->GetDisplayName(SIGDN_FILESYSPATH, &fs)) && fs) {
+                        firstPath_ = fs;
+                        CoTaskMemFree(fs);
+                    }
+                    first->Release();
+                }
                 arr->Release();
             }
         }
-        *effect = Effect(*effect);
+        *effect = Effect(*effect, keys);
         POINT p = {pt.x, pt.y};
         if (g_dropHelper) g_dropHelper->DragEnter(hwnd_, data, &p, *effect);
         Hover(p, true);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE DragOver(DWORD keys, POINTL pt, DWORD* effect) override {
-        *effect = Effect(*effect);
+        *effect = Effect(*effect, keys);
         POINT p = {pt.x, pt.y};
         if (g_dropHelper) g_dropHelper->DragOver(&p, *effect);
         Hover(p, true);
@@ -1601,7 +1950,8 @@ class DropTarget final : public IDropTarget {
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE Drop(IDataObject* data, DWORD keys, POINTL pt, DWORD* effect) override {
-        *effect = Effect(*effect);
+        DWORD allowed = *effect;
+        *effect = Effect(allowed, keys);
         POINT p = {pt.x, pt.y};
         if (g_dropHelper) g_dropHelper->Drop(data, &p, *effect);
         int index = -1;
@@ -1628,6 +1978,13 @@ class DropTarget final : public IDropTarget {
                     source->items.insert(source->items.begin() + index, std::move(moved));
                     MarkDirty();
                 }
+            } else if (IsInDir(source->items[srcIndex].path, FolderDir(source))) {
+                // A real file: move it into the other folder's directory.
+                auto op = std::make_unique<PendingOp>();
+                op->folderId = target->id;
+                op->index = index;
+                op->items.push_back(OpItemFromPath(source->items[srcIndex].path, FileOpKind::Move));
+                QueueOp(std::move(op));
             } else {
                 Item moved = source->items[srcIndex];
                 source->items.erase(source->items.begin() + srcIndex);
@@ -1637,10 +1994,40 @@ class DropTarget final : public IDropTarget {
                 MarkDirty();
             }
         } else {
+            // Files from the desktop/Explorer: queue the move/copy and run it
+            // after the drop returns (the drag source must not be blocked).
+            // We do the move ourselves ("optimized move"), so report NONE as
+            // the performed effect: the source must never delete anything.
             IShellItemArray* arr = nullptr;
             if (SUCCEEDED(SHCreateShellItemArrayFromDataObject(data, kIID_IShellItemArray, (void**)&arr))) {
-                if (InsertItems(target, ItemsFromArray(arr), index) > 0) MarkDirty();
+                auto op = std::make_unique<PendingOp>();
+                op->folderId = target->id;
+                op->index = index;
+                DWORD count = 0;
+                arr->GetCount(&count);
+                for (DWORD i = 0; i < count && i < 1000; i++) {
+                    IShellItem* si = nullptr;
+                    if (FAILED(arr->GetItemAt(i, &si))) continue;
+                    OpItem it;
+                    SHGetIDListFromObject(si, &it.pidl);
+                    PWSTR fs = nullptr;
+                    if (SUCCEEDED(si->GetDisplayName(SIGDN_FILESYSPATH, &fs)) && fs) {
+                        it.fsPath = fs;
+                        CoTaskMemFree(fs);
+                    }
+                    it.kind = ChooseKind(it.fsPath, keys);
+                    if (*effect == DROPEFFECT_COPY && it.kind == FileOpKind::Move) it.kind = FileOpKind::Copy;
+                    if (*effect == DROPEFFECT_LINK) it.kind = FileOpKind::Link;
+                    si->Release();
+                    if (it.pidl) op->items.push_back(std::move(it));
+                }
                 arr->Release();
+                QueueOp(std::move(op));
+            }
+            if (*effect == DROPEFFECT_MOVE) {
+                SetDwordFormat(data, CFSTR_PERFORMEDDROPEFFECT, DROPEFFECT_NONE);
+                SetDwordFormat(data, CFSTR_LOGICALPERFORMEDDROPEFFECT, DROPEFFECT_MOVE);
+                *effect = DROPEFFECT_NONE;
             }
         }
         TileRefresh(target);
@@ -1649,10 +2036,13 @@ class DropTarget final : public IDropTarget {
     }
 
    private:
-    DWORD Effect(DWORD allowed) const {
+    DWORD Effect(DWORD allowed, DWORD keys) const {
         if (!accept_) return DROPEFFECT_NONE;
-        if (allowed & DROPEFFECT_LINK) return DROPEFFECT_LINK;
+        if (g_drag.active) return (allowed & DROPEFFECT_MOVE) ? DROPEFFECT_MOVE : (allowed & DROPEFFECT_LINK ? DROPEFFECT_LINK : DROPEFFECT_COPY);
+        DWORD want = EffectForKind(ChooseKind(firstPath_, keys));
+        if (allowed & want) return want;
         if (allowed & DROPEFFECT_COPY) return DROPEFFECT_COPY;
+        if (allowed & DROPEFFECT_LINK) return DROPEFFECT_LINK;
         return DROPEFFECT_NONE;
     }
     void Hover(POINT screenPt, bool inside) {
@@ -1674,6 +2064,7 @@ class DropTarget final : public IDropTarget {
     DropKind kind_;
     int folderId_;
     bool accept_ = false;
+    std::wstring firstPath_;
 };
 
 static void SetPreferredDropEffect(IDataObject* data, DWORD effect) {
@@ -1733,7 +2124,8 @@ static void StartItemDrag(FFolder* f, int index, int iconPx) {
         SHCreateDataObject(nullptr, 0, nullptr, nullptr, kIID_IDataObject, (void**)&data);
     }
     if (!data) return;
-    SetPreferredDropEffect(data, DROPEFFECT_LINK);
+    bool inDir = IsInDir(path, FolderDir(f));
+    SetPreferredDropEffect(data, inDir ? DROPEFFECT_MOVE : DROPEFFECT_LINK);
     SetDragImage(data, GetItemIcon(path, iconPx), iconPx);
 
     g_drag = {};
@@ -1745,24 +2137,23 @@ static void StartItemDrag(FFolder* f, int index, int iconPx) {
     DWORD effect = DROPEFFECT_NONE;
     {
         ModalScope modal;
-        DoDragDrop(data, source, DROPEFFECT_COPY | DROPEFFECT_LINK, &effect);
+        DoDragDrop(data, source, DROPEFFECT_COPY | DROPEFFECT_LINK | (inDir ? DROPEFFECT_MOVE : 0), &effect);
     }
     source->Release();
-    data->Release();
     bool handled = g_drag.handled;
     g_drag = {};
+    // A target that copied and asked us to finish the move (unoptimized move):
+    // remove our copy (to the recycle bin). An optimized move already moved it.
+    if (!g_quitting && !handled && inDir && effect == DROPEFFECT_MOVE && FileExists(path) &&
+        GetPerformedEffect(data, DROPEFFECT_MOVE) == DROPEFFECT_MOVE) {
+        ShellFileOp(g_controller, {path}, ShellOp::Delete, L"");
+    }
+    data->Release();
 
     // `f` may be gone if the folder was deleted meanwhile; look it up again.
     FFolder* src = FindFolder(folderId);
-    if (!g_quitting && src && !handled && effect != DROPEFFECT_NONE && g_settings.removeOnDragOut) {
-        for (size_t i = 0; i < src->items.size(); i++) {
-            if (src->items[i].path == path) {
-                src->items.erase(src->items.begin() + i);
-                MarkDirty();
-                break;
-            }
-        }
-        TileRefresh(src);
+    if (!g_quitting && src && !handled) {
+        if (SyncFolderWithDir(src)) TileRefresh(src);
         PanelRefresh();
     }
 }
@@ -2349,8 +2740,21 @@ static FFolder* CreateNewFolderAt(POINT screenPt, const std::wstring& name) {
     return AddFolder(std::move(fp));
 }
 
-static void DeleteFolder(FFolder* f) {
+// Returns false (and keeps the folder) if its files couldn't all be moved
+// back to the desktop.
+static bool DeleteFolder(FFolder* f) {
     if (PanelIsOpenFor(f)) ClosePanel(false);
+    int id = f->id;
+    if (!EmptyFolderToDesktop(f, g_controller)) {
+        f = FindFolder(id);
+        if (f) {
+            SyncFolderWithDir(f);
+            TileRefresh(f);
+        }
+        return false;
+    }
+    f = FindFolder(id);
+    if (!f) return true;
     DestroyFolderWindow(f);
     for (size_t i = 0; i < g_folders.size(); i++) {
         if (g_folders[i].get() == f) {
@@ -2359,6 +2763,7 @@ static void DeleteFolder(FFolder* f) {
         }
     }
     MarkDirty();
+    return true;
 }
 
 static void ApplyNewFolderSetting() {
@@ -2378,6 +2783,8 @@ static void ApplyNewFolderSetting() {
 
 static void ResetEverything() {
     ClosePanel(false);
+    // Never lose files: give every folder's content back to the desktop.
+    for (auto& f : g_folders) EmptyFolderToDesktop(f.get(), g_controller);
     for (auto& f : g_folders) DestroyFolderWindow(f.get());
     g_folders.clear();
     g_nextId = 1;
@@ -2385,6 +2792,101 @@ static void ResetEverything() {
     auto fp = NewFolderData(Str(S_DefaultName));
     DefaultPosition(fp.get(), 0);
     AddFolder(std::move(fp));
+}
+
+// ---------------------------------------------------------------------------
+// "New > Floating folder" in the desktop's right-click menu.
+// Windows 11's compact menu can't be extended by hooking, but it does list
+// ShellNew types. Registering an empty ".ffolder" type puts "Floating folder"
+// under New; when Explorer creates that file on the desktop we delete it and
+// create a floating folder in its place.
+// ---------------------------------------------------------------------------
+
+static const wchar_t kShellNewExt[] = L"Software\\Classes\\.ffolder";
+static const wchar_t kShellNewProgId[] = L"Software\\Classes\\FloatingFolders.NewFolder";
+static ULONG g_shNotifyId;
+
+static std::wstring RegString(HKEY root, const wchar_t* key, const wchar_t* value) {
+    wchar_t buf[512];
+    DWORD size = sizeof(buf);
+    if (RegGetValueW(root, key, value, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, nullptr, buf, &size) != ERROR_SUCCESS) return L"";
+    return buf;
+}
+
+static void RegSetString(const wchar_t* key, const wchar_t* value, const std::wstring& data, DWORD type = REG_SZ) {
+    RegSetKeyValueW(HKEY_CURRENT_USER, key, value, type, data.c_str(), (DWORD)((data.size() + 1) * sizeof(wchar_t)));
+}
+
+static void RegisterShellNew() {
+    std::wstring name = Str(S_FolderTypeName);
+    bool same = RegString(HKEY_CURRENT_USER, kShellNewExt, nullptr) == L"FloatingFolders.NewFolder" &&
+                RegString(HKEY_CURRENT_USER, kShellNewProgId, nullptr) == name;
+    if (same) return;
+    RegSetString(kShellNewExt, nullptr, L"FloatingFolders.NewFolder");
+    RegSetString((std::wstring(kShellNewExt) + L"\\ShellNew").c_str(), L"NullFile", L"");
+    RegSetString(kShellNewProgId, nullptr, name);
+    RegSetString((std::wstring(kShellNewProgId) + L"\\DefaultIcon").c_str(), nullptr, L"%SystemRoot%\\System32\\imageres.dll,-3", REG_EXPAND_SZ);
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+}
+
+static void UnregisterShellNew() {
+    if (RegString(HKEY_CURRENT_USER, kShellNewExt, nullptr).empty()) return;
+    RegDeleteTreeW(HKEY_CURRENT_USER, kShellNewExt);
+    RegDeleteTreeW(HKEY_CURRENT_USER, kShellNewProgId);
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+}
+
+static void StartDesktopWatch() {
+    PIDLIST_ABSOLUTE user = nullptr, pub = nullptr;
+    SHGetKnownFolderIDList(FOLDERID_Desktop, 0, nullptr, &user);
+    SHGetKnownFolderIDList(FOLDERID_PublicDesktop, 0, nullptr, &pub);
+    SHChangeNotifyEntry entries[2] = {};
+    int n = 0;
+    if (user) entries[n++] = {user, FALSE};
+    if (pub) entries[n++] = {pub, FALSE};
+    if (n) g_shNotifyId = SHChangeNotifyRegister(g_controller, SHCNRF_ShellLevel | SHCNRF_InterruptLevel | SHCNRF_NewDelivery, SHCNE_CREATE | SHCNE_RENAMEITEM,
+                                                 WM_APP_SHELLNOTIFY, n, entries);
+    CoTaskMemFree(user);
+    CoTaskMemFree(pub);
+}
+
+static void StopDesktopWatch() {
+    if (g_shNotifyId) SHChangeNotifyDeregister(g_shNotifyId);
+    g_shNotifyId = 0;
+}
+
+static void NewFolderWithRename(POINT at) {
+    g_desktopActive = true;
+    FFolder* nf = CreateNewFolderAt(at, Str(S_NewFolderName));
+    UpdateVisibility(false);
+    if (nf && nf->hwnd) {
+        RECT r = nf->label;
+        OffsetRect(&r, nf->rc.left, nf->rc.top);
+        if (!g_settings.showLabels) r = {nf->rc.left, nf->rc.bottom, nf->rc.right, nf->rc.bottom + Sc(26, nf->dpi)};
+        r.left = std::min(r.left, nf->rc.left + nf->bubble.left - Sc(30, nf->dpi));
+        r.right = std::max(r.right, nf->rc.left + nf->bubble.right + Sc(30, nf->dpi));
+        BeginRename(nf, r, nf->dpi);
+    }
+}
+
+static void OnShellNotify(WPARAM wp, LPARAM lp) {
+    PIDLIST_ABSOLUTE* pidls = nullptr;
+    LONG event = 0;
+    HANDLE lock = SHChangeNotification_Lock((HANDLE)wp, (DWORD)lp, &pidls, &event);
+    if (!lock) return;
+    std::wstring path;
+    PCIDLIST_ABSOLUTE item = nullptr;
+    if (pidls) item = (event & SHCNE_RENAMEITEM) ? pidls[1] : pidls[0];
+    wchar_t buf[MAX_PATH];
+    if (item && SHGetPathFromIDListW(item, buf)) path = buf;
+    SHChangeNotification_Unlock(lock);
+    if (path.empty() || _wcsicmp(PathFindExtensionW(path.c_str()), L".ffolder") != 0) return;
+    if (!FileExists(path)) return;
+    FFLOG(L"New floating folder requested via %ls", path.c_str());
+    DeleteFileW(path.c_str());
+    POINT pt;
+    GetCursorPos(&pt);
+    NewFolderWithRename(pt);
 }
 
 // ---------------------------------------------------------------------------
@@ -2918,6 +3420,7 @@ static void PanelComputeGeometry(FFolder* f) {
 
 static void OpenPanel(FFolder* f) {
     if (g_quitting) return;
+    if (SyncFolderWithDir(f)) TileRefresh(f);
     if (g_panel.hwnd) PanelDestroy();
     g_panel.folderId = f->id;
     g_panel.scroll = 0;
@@ -2978,10 +3481,33 @@ static void LaunchPanelItem(int index, const wchar_t* verb) {
     if (f) AskRemoveMissing(f, path, g_panel.hwnd);
 }
 
+// Takes an item out of the folder: a real file goes back to the desktop, a
+// plain reference (older versions) is just dropped from the list.
 static void RemoveItem(FFolder* f, int index) {
     if (!f || index < 0 || index >= (int)f->items.size()) return;
-    f->items.erase(f->items.begin() + index);
-    MarkDirty();
+    std::wstring path = f->items[index].path;
+    int id = f->id;
+    if (IsInDir(path, FolderDir(f)) && FileExists(path)) {
+        ShellFileOp(g_panel.hwnd ? g_panel.hwnd : g_controller, {path}, ShellOp::Move, g_desktopDir);
+        f = FindFolder(id);
+        if (!f) return;
+        SyncFolderWithDir(f);
+    } else {
+        f->items.erase(f->items.begin() + index);
+        MarkDirty();
+    }
+    TileRefresh(f);
+    PanelRefresh();
+}
+
+static void DeleteItemFile(FFolder* f, int index) {
+    if (!f || index < 0 || index >= (int)f->items.size()) return;
+    std::wstring path = f->items[index].path;
+    int id = f->id;
+    ShellFileOp(g_panel.hwnd ? g_panel.hwnd : g_controller, {path}, ShellOp::Delete, L"");
+    f = FindFolder(id);
+    if (!f) return;
+    SyncFolderWithDir(f);
     TileRefresh(f);
     PanelRefresh();
 }
@@ -2996,7 +3522,7 @@ static void PanelBeginRename() {
 
 enum MenuId {
     CMD_OPEN = 1, CMD_RENAME, CMD_CHANGE_ICON, CMD_CHOOSE_IMAGE, CMD_RESET_ICON, CMD_SIZE_S, CMD_SIZE_M, CMD_SIZE_L, CMD_SIZE_XL, CMD_LOCK, CMD_ADD_FILES,
-    CMD_ADD_FOLDER, CMD_DUPLICATE, CMD_DELETE, CMD_NEW_FOLDER, CMD_RUNAS, CMD_LOCATION, CMD_REMOVE, CMD_PROPERTIES, CMD_SORT, CMD_CLOSE, CMD_EXIT_TEST,
+    CMD_ADD_FOLDER, CMD_DUPLICATE, CMD_DELETE, CMD_NEW_FOLDER, CMD_RUNAS, CMD_LOCATION, CMD_REMOVE, CMD_PROPERTIES, CMD_SORT, CMD_CLOSE, CMD_EXIT_TEST, CMD_DELETE_ITEM,
 };
 
 static UINT MenuFlags() {
@@ -3016,9 +3542,14 @@ static void AddFolderItemsViaDialog(FFolder* f, HWND owner, bool folders) {
     std::vector<Item> items = PickItems(owner, folders);
     f = FindFolder(id);
     if (!f || items.empty()) return;
-    if (InsertItems(f, std::move(items), -1) > 0) MarkDirty();
-    TileRefresh(f);
-    PanelRefresh();
+    auto op = std::make_unique<PendingOp>();
+    op->folderId = id;
+    for (auto& it : items) {
+        bool fromDesktop = IsDesktopDir(ParentDir(it.path));
+        OpItem oi = OpItemFromPath(it.path, fromDesktop ? FileOpKind::Move : FileOpKind::Link);
+        if (oi.pidl) op->items.push_back(std::move(oi));
+    }
+    RunPendingOp(*op, owner);
 }
 
 static void SortItems(FFolder* f) {
@@ -3042,7 +3573,9 @@ static void ShowItemMenu(int index, POINT pt) {
     AppendMenuW(m, MF_STRING, CMD_RUNAS, Str(S_RunAdmin));
     AppendMenuW(m, MF_STRING | (isFile ? 0 : MF_GRAYED), CMD_LOCATION, Str(S_OpenLocation));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, CMD_REMOVE, Str(S_Remove));
+    bool inDir = IsInDir(path, FolderDir(f));
+    AppendMenuW(m, MF_STRING, CMD_REMOVE, Str(inDir ? S_MoveToDesktop : S_Remove));
+    if (inDir) AppendMenuW(m, MF_STRING, CMD_DELETE_ITEM, Str(S_DeleteItem));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | (isFile ? 0 : MF_GRAYED), CMD_PROPERTIES, Str(S_Properties));
     int folderId = f->id;
@@ -3063,6 +3596,7 @@ static void ShowItemMenu(int index, POINT pt) {
             if (g_settings.closeAfterLaunch) ClosePanel(true);
             break;
         case CMD_REMOVE: RemoveItem(f, index); break;
+        case CMD_DELETE_ITEM: DeleteItemFile(f, index); break;
         case CMD_PROPERTIES: SHObjectProperties(g_panel.hwnd, SHOP_FILEPATH, path.c_str(), nullptr); break;
     }
 }
@@ -3396,10 +3930,20 @@ static void ShowTileMenu(FFolder* f, POINT pt) {
             copy->panelH = f->panelH;
             copy->icon = f->icon;
             copy->iconIndex = f->iconIndex;
-            copy->items = f->items;
+            for (auto& it : f->items)
+                if (!IsInDir(it.path, FolderDir(f))) copy->items.push_back(it);  // plain references
             copy->x = f->rc.left + Sc(24, f->dpi);
             copy->y = f->rc.top + Sc(24, f->dpi);
-            AddFolder(std::move(copy));
+            std::vector<std::wstring> files = ListDir(FolderDir(f));
+            FFolder* nf = AddFolder(std::move(copy));
+            if (nf && EnsureFolderDir(nf)) {
+                ShellFileOp(owner, files, ShellOp::Copy, FolderDir(nf));
+                nf = FindFolder(nf->id);
+                if (nf) {
+                    SyncFolderWithDir(nf);
+                    TileRefresh(nf);
+                }
+            }
             break;
         }
         case CMD_DELETE: {
@@ -3413,13 +3957,7 @@ static void ShowTileMenu(FFolder* f, POINT pt) {
         }
         case CMD_NEW_FOLDER: {
             POINT at = {f->rc.right + Sc(40, f->dpi), (f->rc.top + f->rc.bottom) / 2};
-            FFolder* nf = CreateNewFolderAt(at, Str(S_NewFolderName));
-            if (nf && nf->hwnd) {
-                RECT r = nf->label;
-                OffsetRect(&r, nf->rc.left, nf->rc.top);
-                if (!g_settings.showLabels) r = {nf->rc.left, nf->rc.bottom, nf->rc.right, nf->rc.bottom + Sc(26, nf->dpi)};
-                BeginRename(nf, r, nf->dpi);
-            }
+            NewFolderWithRename(at);
             break;
         }
         case CMD_EXIT_TEST:
@@ -3512,6 +4050,8 @@ static void RequestQuit() {
 
 static void Shutdown() {
     KillTimer(g_controller, TIMER_QUIT_RETRY);
+    StopDesktopWatch();
+    g_pendingOps.clear();
     DestroyRenameWindow();
     PanelDestroy();
     KillTimer(g_controller, TIMER_SAVE);
@@ -3570,6 +4110,22 @@ static LRESULT CALLBACK ControllerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             return 0;
         case WM_APP_QUIT:
             RequestQuit();
+            return 0;
+        case WM_APP_FILEOP: {
+            // Run every queued drop (moves/copies/shortcuts).
+            auto ops = std::move(g_pendingOps);
+            g_pendingOps.clear();
+            for (auto& op : ops)
+                if (!g_quitting) RunPendingOp(*op, g_panel.hwnd ? g_panel.hwnd : hwnd);
+            return 0;
+        }
+        case WM_APP_NEWFOLDER_AT: {
+            POINT pt = {(int)(INT_PTR)wp, (int)(INT_PTR)lp};
+            if (!g_quitting) NewFolderWithRename(pt);
+            return 0;
+        }
+        case WM_APP_SHELLNOTIFY:
+            if (!g_quitting) OnShellNotify(wp, lp);
             return 0;
         case WM_APP_CHECKFG: {
             HWND fg = GetForegroundWindow();
@@ -3665,6 +4221,8 @@ static DWORD WINAPI UiThreadProc(LPVOID) {
         g_dataPath = dir + L"\\folders.json";
     }
     LoadSettings();
+    InitStorePaths();
+    SHCreateDirectoryExW(nullptr, g_storeRoot.c_str(), nullptr);
     bool firstRun = GetFileAttributesW(g_dataPath.c_str()) == INVALID_FILE_ATTRIBUTES;
     if (!LoadData()) {
         // Keep the unreadable file for the user instead of overwriting it.
@@ -3682,8 +4240,13 @@ static DWORD WINAPI UiThreadProc(LPVOID) {
     HWND root = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
     g_desktopActive = !root || IsDesktopRoot(root) || IsTransientShellSurface(root);
 
-    for (auto& f : g_folders) CreateFolderWindow(f.get());
+    for (auto& f : g_folders) {
+        SyncFolderWithDir(f.get());
+        CreateFolderWindow(f.get());
+    }
     ApplySettings(true);
+    RegisterShellNew();
+    StartDesktopWatch();
     if (firstRun && g_folders.empty()) {
         auto fp = NewFolderData(Str(S_DefaultName));
         DefaultPosition(fp.get(), 0);
@@ -3731,6 +4294,7 @@ static void StopUi() {
     WaitForSingleObject(g_uiReady, INFINITE);
     if (g_controller) PostMessageW(g_controller, WM_APP_QUIT, 0, 0);
     WaitForSingleObject(g_uiThread, INFINITE);
+    UnregisterShellNew();
     CloseHandle(g_uiThread);
     g_uiThread = nullptr;
     CloseHandle(g_uiReady);
@@ -3755,6 +4319,61 @@ static HWND WINAPI CreateWindowExW_Hook(DWORD exStyle, LPCWSTR className, LPCWST
     return hwnd;
 }
 
+
+// The classic desktop context menu (Windows 10, "Show more options" on
+// Windows 11, or with a classic-menu mod) is shown by SHELLDLL_DefView through
+// TrackPopupMenu(Ex) on the desktop thread. Add "New floating folder" on top
+// when it's the background menu (no icon selected).
+static const UINT kDesktopMenuCmd = 0xEF31;
+
+static bool IsDesktopBackgroundMenuOwner(HWND hwnd) {
+    if (!hwnd || !g_controller || !g_uiStarted.load()) return false;
+    HWND defView = nullptr;
+    for (HWND h = hwnd; h; h = GetParent(h)) {
+        if (ClassIs(h, L"SHELLDLL_DefView")) {
+            defView = h;
+            break;
+        }
+    }
+    if (!defView) return false;
+    HWND root = GetAncestor(defView, GA_ROOT);
+    if (!root || !IsDesktopRoot(root)) return false;
+    HWND list = FindWindowExW(defView, nullptr, L"SysListView32", nullptr);
+    if (list && SendMessageW(list, LVM_GETSELECTEDCOUNT, 0, 0) > 0) return false;  // an icon's menu
+    return true;
+}
+
+template <typename Call>
+static BOOL WithDesktopMenuItem(HMENU menu, UINT flags, int x, int y, HWND hwnd, Call call) {
+    if (!menu || !IsDesktopBackgroundMenuOwner(hwnd) || GetMenuState(menu, kDesktopMenuCmd, MF_BYCOMMAND) != (UINT)-1) return call(flags);
+    InsertMenuW(menu, 0, MF_BYPOSITION | MF_SEPARATOR, 0, nullptr);
+    InsertMenuW(menu, 0, MF_BYPOSITION | MF_STRING, kDesktopMenuCmd, Str(S_NewFolder));
+    BOOL r = call(flags | TPM_RETURNCMD);
+    DeleteMenu(menu, kDesktopMenuCmd, MF_BYCOMMAND);
+    DeleteMenu(menu, 0, MF_BYPOSITION);  // our separator
+    if ((UINT)r == kDesktopMenuCmd) {
+        PostMessageW(g_controller, WM_APP_NEWFOLDER_AT, (WPARAM)(INT_PTR)x, (LPARAM)(INT_PTR)y);
+        return (flags & TPM_RETURNCMD) ? 0 : TRUE;
+    }
+    if (flags & TPM_RETURNCMD) return r;
+    // The caller expected a WM_COMMAND instead of a return value.
+    if (r) PostMessageW(hwnd, WM_COMMAND, (WPARAM)(UINT)r, 0);
+    return r != 0;
+}
+
+using TrackPopupMenuEx_t = BOOL(WINAPI*)(HMENU, UINT, int, int, HWND, LPTPMPARAMS);
+using TrackPopupMenu_t = BOOL(WINAPI*)(HMENU, UINT, int, int, int, HWND, const RECT*);
+static TrackPopupMenuEx_t TrackPopupMenuEx_Original;
+static TrackPopupMenu_t TrackPopupMenu_Original;
+
+static BOOL WINAPI TrackPopupMenuEx_Hook(HMENU menu, UINT flags, int x, int y, HWND hwnd, LPTPMPARAMS params) {
+    return WithDesktopMenuItem(menu, flags, x, y, hwnd, [&](UINT f) { return TrackPopupMenuEx_Original(menu, f, x, y, hwnd, params); });
+}
+
+static BOOL WINAPI TrackPopupMenu_Hook(HMENU menu, UINT flags, int x, int y, int reserved, HWND hwnd, const RECT* rect) {
+    return WithDesktopMenuItem(menu, flags, x, y, hwnd, [&](UINT f) { return TrackPopupMenu_Original(menu, f, x, y, reserved, hwnd, rect); });
+}
+
 static bool ProgmanIsOurs(bool* exists) {
     HWND progman = FindWindowW(L"Progman", nullptr);
     *exists = progman != nullptr;
@@ -3776,6 +4395,8 @@ BOOL Wh_ModInit() {
 #ifdef FF_STANDALONE
     StartUiOnce();
 #else
+    Wh_SetFunctionHook((void*)TrackPopupMenuEx, (void*)TrackPopupMenuEx_Hook, (void**)&TrackPopupMenuEx_Original);
+    Wh_SetFunctionHook((void*)TrackPopupMenu, (void*)TrackPopupMenu_Hook, (void**)&TrackPopupMenu_Original);
     bool exists = false;
     if (ProgmanIsOurs(&exists)) {
         // The mod was enabled while Explorer was already running.
