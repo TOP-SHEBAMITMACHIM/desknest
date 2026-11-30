@@ -58,9 +58,17 @@ jobs:
         shell: pwsh
         run: |
           $opts = ((Select-String -Path floating-folders.wh.cpp -Pattern '^// @compilerOptions\s+(.*)$').Matches[0].Groups[1].Value -split '\s+') | Where-Object { $_ }
-          $windres = Get-ChildItem (Split-Path $env:CLANG) -Filter '*windres*.exe' | Select-Object -First 1
-          & $windres.FullName --include-dir assets -O coff -o out/app.res.o app/app.rc
-          if ($LASTEXITCODE) { throw "resource compile failed" }
+          # Icon + version resource: windres if the toolchain has it, else the
+          # Windows SDK's rc.exe (lld links .res files directly).
+          $windres = Get-ChildItem (Split-Path (Split-Path $env:CLANG)) -Recurse -Filter '*windres*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($windres) {
+            & $windres.FullName --include-dir assets -O coff -o out/app.res.o app/app.rc
+          } else {
+            $rc = Get-ChildItem 'C:\Program Files (x86)\Windows Kitsin' -Recurse -Filter rc.exe | Where-Object FullName -match '\x64\' | Sort-Object FullName -Descending | Select-Object -First 1
+            "using $($rc.FullName)"
+            & $rc.FullName /nologo /i assets /fo out/app.res.o app/app.rc
+          }
+          if ($LASTEXITCODE -or -not (Test-Path out/app.res.o)) { throw "resource compile failed" }
           $cargs = @(
             '-std=c++23', '-O2', '-municode', '-mwindows', '-static', 'out/app.res.o',
             '-DUNICODE', '-D_UNICODE', '-DWINVER=0x0A00', '-D_WIN32_WINNT=0x0A00', '-D_WIN32_IE=0x0A00', '-DNTDDI_VERSION=0x0A000008',
