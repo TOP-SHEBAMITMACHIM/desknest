@@ -1,19 +1,30 @@
-// Floating Folders — standalone app (no Windhawk needed).
+// DeskNest — the standalone app (no Windhawk needed).
 //
 // Builds the same source as the Windhawk mod, as a normal Windows program that
 // starts with Windows. Differences from the mod (all behind FF_STANDALONE):
-//   * settings live in %LOCALAPPDATA%\FloatingFolders\settings.json
-//     (right-click a folder > Settings… opens it; changes apply on save)
-//   * data in %LOCALAPPDATA%\FloatingFolders\folders.json (imported from the
-//     Windhawk mod's data on first run)
-//   * the folder menu has "Exit Floating Folders"
-//   * no hook into Explorer's classic context menu (New > Floating folder
-//     works in every desktop menu)
+//   * settings window + settings.json in %LOCALAPPDATA%\FloatingFolders
+//   * tray icon, automatic updates from GitHub releases
+//   * "New floating folder" in the desktop's right-click menu, which runs
+//     DeskNest.exe --new-folder
 #define FF_STANDALONE 1
 #include "../floating-folders.wh.cpp"
 
-int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmdLine, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    if (cmdLine && wcsstr(cmdLine, L"--new-folder")) {
+        // From the desktop menu: hand it to the running copy if there is one.
+        HWND running = FindWindowW(kControllerClass, nullptr);
+        if (running) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(running, &pid);
+            AllowSetForegroundWindow(pid);  // so its name box can take the keyboard
+            POINT pt;
+            GetCursorPos(&pt);
+            PostMessageW(running, WM_APP_NEWFOLDER_AT, (WPARAM)(INT_PTR)pt.x, (LPARAM)(INT_PTR)pt.y);
+            return 0;
+        }
+        g_startWithNewFolder = true;
+    }
     if (!Wh_ModInit()) return 1;
     if (g_uiThread) WaitForSingleObject(g_uiThread, INFINITE);
     Wh_ModUninit();

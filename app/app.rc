@@ -12,12 +12,12 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "Floating Folders"
-      VALUE "FileDescription", "Floating Folders"
+      VALUE "CompanyName", "DeskNest"
+      VALUE "FileDescription", "DeskNest"
       VALUE "FileVersion", "1.3.0"
-      VALUE "InternalName", "FloatingFolders"
-      VALUE "OriginalFilename", "FloatingFolders.exe"
-      VALUE "ProductName", "Floating Folders"
+      VALUE "InternalName", "DeskNest"
+      VALUE "OriginalFilename", "DeskNest.exe"
+      VALUE "ProductName", "DeskNest"
       VALUE "ProductVersion", "1.3.0"
     END
   END
